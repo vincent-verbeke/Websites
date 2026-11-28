@@ -1,0 +1,16 @@
+[Unit]
+Description=Home Assistant outbound cloud bridge (PC-A -> api.kubotics.ch, zero inbound ports)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=wa
+WorkingDirectory=/home/wa/wa-web
+EnvironmentFile=/home/wa/wa-web/web.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/wa/wa-venv/bin/python /home/wa/wa-web/ha_cloud_bridge.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

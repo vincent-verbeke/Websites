@@ -9,6 +9,7 @@ from app.api.v1.binance_executor import router as binance_executor_router
 from app.api.v1.channel_adapters import router as channel_adapters_router
 from app.api.v1.cloud_dashboard import router as cloud_dashboard_router
 from app.api.v1.endpoints import router as api_v1_router
+from app.api.v1.ha_bridge import router as ha_bridge_router
 from app.api.v1.ibkr_mcp import router as ibkr_mcp_router
 from app.api.v1.ibkr_plan import router as ibkr_plan_router
 from app.api.v1.lead_followup import router as lead_followup_router
@@ -222,6 +223,10 @@ app.include_router(ibkr_plan_router, prefix=settings.API_V1_STR)
 # Lead follow-up admin (/api/v1/leads/followup/status + /{contact_id}/stop) —
 # the SCHEDULER itself is gated by LEAD_FOLLOWUP_ENABLED (off by default).
 app.include_router(lead_followup_router, prefix=settings.API_V1_STR)
+
+# Home Assistant outbound cloud bridge (/api/v1/ha/* and /api/ha/* compat)
+app.include_router(ha_bridge_router, prefix=settings.API_V1_STR)
+app.include_router(ha_bridge_router, prefix="/api")
 
 # WhatsApp Webhook Routers (Mounted both at root and /api/whatsapp for full backwards-compatibility)
 app.include_router(whatsapp_router, prefix="/api/whatsapp")

@@ -1,8 +1,10 @@
-import { Component, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { HttpClient } from '@angular/common/http';
-import { Subject, Observable, interval, of } from 'rxjs';
-import { catchError, exhaustMap, takeUntil } from 'rxjs/operators';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { Subject, Observable, defer, from, interval, of } from 'rxjs';
+import { catchError, exhaustMap, switchMap, takeUntil } from 'rxjs/operators';
+import { AzureAuthService } from '../../../../../core/services/azure-auth.service';
+import { DashboardConfigService } from '../../../../../core/services/dashboard-config.service';
 import { httpErrorText } from '../../core/http-error';
 import {
   API,
@@ -129,6 +131,8 @@ export class HaComponent implements OnInit, OnDestroy {
 
   private readonly destroy$ = new Subject<void>();
   private readonly refresh$ = new Subject<void>();
+  private readonly cfg = inject(DashboardConfigService);
+  private readonly auth = inject(AzureAuthService);
 
   constructor(private http: HttpClient) {}
 
@@ -137,12 +141,22 @@ export class HaComponent implements OnInit, OnDestroy {
     interval(REFRESH_MS).pipe(
       takeUntil(this.destroy$),
       exhaustMap(() => poll$()),
-    ).subscribe((s) => this.state.set(s));
+    ).subscribe((s) => {
+      if (s !== null) {
+        this.error.set(null);
+        this.state.set(s);
+      }
+    });
     this.refresh$.pipe(
       takeUntil(this.destroy$),
       exhaustMap(() => poll$()),
-    ).subscribe((s) => this.state.set(s));
-    this.refresh$.next();
+    ).subscribe((s) => {
+      if (s !== null) {
+        this.error.set(null);
+        this.state.set(s);
+      }
+    });
+    this.cfg.load().pipe(takeUntil(this.destroy$)).subscribe(() => this.refresh$.next());
   }
 
   ngOnDestroy(): void {
@@ -168,8 +182,19 @@ export class HaComponent implements OnInit, OnDestroy {
   /** One click = one HA action (the backend maps 'activate'→scene.turn_on,
    * 'run'→script.turn_on, on/off→domain turn_on/turn_off). */
   act(e: HaItem, action: string): void {
-    apiPost<{ ok: boolean }>(this.http, API.ha.act,
-      { entity_id: e.entity_id, action }).pipe(
+    const req$ = this.cfg.isLocal()
+      ? apiPost<{ ok: boolean }>(this.http, API.ha.act, { entity_id: e.entity_id, action })
+      : defer(() => from(this.authHeaders())).pipe(
+          switchMap((headers) =>
+            this.http.post<{ ok: boolean }>(
+              this.cloudRouteUrl(API.ha.act.path),
+              { entity_id: e.entity_id, action },
+              { headers },
+            ),
+          ),
+        );
+
+    req$.pipe(
       catchError((err: unknown) => {
         this.error.set(`POST ${API.ha.act.path} failed: ${httpErrorText(err)}`);
         return of(null);
@@ -185,11 +210,30 @@ export class HaComponent implements OnInit, OnDestroy {
   }
 
   private fetch$(): Observable<HaOverview | null> {
-    return apiGet<HaOverview>(this.http, API.ha.overview).pipe(
+    const req$ = this.cfg.isLocal()
+      ? apiGet<HaOverview>(this.http, API.ha.overview)
+      : defer(() => from(this.authHeaders())).pipe(
+          switchMap((headers) =>
+            this.http.get<HaOverview>(this.cloudRouteUrl(API.ha.overview.path), { headers }),
+          ),
+        );
+
+    return req$.pipe(
       catchError((err: unknown) => {
         this.error.set(`GET ${API.ha.overview.path} failed: ${httpErrorText(err)}`);
         return of(null);
       }),
     );
+  }
+
+  /** Map API.ha.* ('/api/ha/...') onto configured cloud apiBase ('.../api/v1'). */
+  private cloudRouteUrl(routePath: string): string {
+    const suffix = routePath.replace(/^\/+api(?=\/)/, '');
+    return `${this.cfg.apiBase()}${suffix}`;
+  }
+
+  private async authHeaders(): Promise<HttpHeaders> {
+    const token = await this.auth.getIdToken();
+    return token ? new HttpHeaders({ Authorization: `Bearer ${token}` }) : new HttpHeaders();
   }
 }

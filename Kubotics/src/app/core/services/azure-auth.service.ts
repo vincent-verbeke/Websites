@@ -222,4 +222,26 @@ export class AzureAuthService {
       return null;
     }
   }
+
+  /**
+   * Acquire an Entra ID token (`aud = AZURE_CLIENT_ID`) verifiable by
+   * Kubotics-Backend via Microsoft's public JWKS keys. Never triggers a
+   * disruptive full-page redirect during background polling; falls back to
+   * cached account `idToken` if silent refresh fails transiently.
+   */
+  async getIdToken(): Promise<string | null> {
+    if (!this.msalInstance) return null;
+    const account = this.currentAccount();
+    if (!account) return null;
+
+    try {
+      const tokenResponse = await this.msalInstance.acquireTokenSilent({
+        scopes: ['openid', 'profile', 'email'],
+        account,
+      });
+      return tokenResponse.idToken || account.idToken || null;
+    } catch {
+      return account.idToken || null;
+    }
+  }
 }

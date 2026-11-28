@@ -71,6 +71,10 @@ Responsibilities (all cloud, no dev-PC dependency by design):
 - **Binance Executor** (LIVE since 2026-11-28, Vincent GO): carry + momentum
   strategy that PLACES orders — `docs/BINANCE_EXECUTOR.md`. Rails + journal
   in `crm.binance_executor_*`; kill switch `POST /api/v1/binance/executor/stop`.
+- **Home Assistant Cloud Bridge** (`/api/v1/ha/*`): outbound-only bridge from
+  PC-A `ha-cloud-bridge.service` (pushes HA VM `192.168.1.200:8123` snapshot +
+  long-polls `/api/v1/ha/edge/poll` for instant dashboard actions; Entra ID
+  JWT gated for all tenant users, zero inbound ports).
 - Mail agent (`docs/MAIL_AGENT_REPLY_TRUTH.md`), lead followups, M365 email
   sending, lead/CRM APIs, conversion goals (KUB-G).
 
@@ -151,7 +155,7 @@ Ops gotchas:
 
 | Host | Access | Runs |
 |---|---|---|
-| PC-A `ubuntu-automation` 192.168.1.199 | `ssh wa@…`, root `sudo -n` (`/etc/sudoers.d/90-agent`), `vincent@` SSH **disabled** | `needle3.service` (workdir `/home/wa/needle3`, unit sets `N3_CONFIG`/`PYTHONPATH`), `n3_watchdog.py`, HA VM 192.168.1.200 (bridged) |
+| PC-A `ubuntu-automation` 192.168.1.199 | `ssh wa@…`, root `sudo -n` (`/etc/sudoers.d/90-agent`), `vincent@` SSH **disabled** | `needle3.service` (workdir `/home/wa/needle3`, unit sets `N3_CONFIG`/`PYTHONPATH`), `n3_watchdog.py`, `ha-cloud-bridge.service` (`/home/wa/wa-web/ha_cloud_bridge.py` → cloud `/api/v1/ha/edge/*`), HA VM 192.168.1.200 (bridged) |
 | PC-B `ubuntu-services` 192.168.1.170 | `ssh vincent@…`, root `sudo -n` (`90-agent`) | `needle3.service` in **backup mode** (workdir `/home/vincent/needle3`, `tasks_enabled=false`; cursor in `meta` table; claims rows unclaimed >10 min if PC-A dies) |
 | Dev PC 192.168.1.161 | local | agent dev-sessions (`n3-*`), `~/development/AI-Trading`, `~/development/needle3` (source, git, no remote), Google Ads scripts |
 

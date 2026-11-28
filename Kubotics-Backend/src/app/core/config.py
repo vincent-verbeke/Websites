@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     M365_CLIENT_ID: str = ""
     M365_CLIENT_SECRET: str = ""
     M365_ORGANIZER_EMAIL: str = "vincent@kubotics.ch"
+    AZURE_TENANT_ID: str = "aef12348-a49b-42b9-93e5-b8d23baaa54c"
+    AZURE_CLIENT_ID: str = "7246abc4-b1d9-47d7-b8be-2e791de2f407"
+
+    # Home Assistant outbound cloud bridge (PC-A -> Kubotics-Backend -> SPA)
+    HA_BRIDGE_STALE_SECONDS: int = 90
+    HA_BRIDGE_ACT_TIMEOUT_S: float = 10.0
+    HA_BRIDGE_POLL_TIMEOUT_S: float = 20.0
     
     # Cloud LLM APIs
     ANTHROPIC_API_KEY: str = ""
