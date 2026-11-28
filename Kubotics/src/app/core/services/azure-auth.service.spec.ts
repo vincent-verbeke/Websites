@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import { PublicClientApplication } from '@azure/msal-browser';
+import { InteractionRequiredAuthError, PublicClientApplication } from '@azure/msal-browser';
 import { AzureAuthService, MSAL_CONFIG } from './azure-auth.service';
 
 /**
@@ -135,5 +135,41 @@ describe('AzureAuthService sign-in contract', () => {
       sessionStorage.removeItem('msal.interaction.status');
       history.replaceState({}, '', '/');
     }
+  });
+
+  it('getIdToken forces silent refresh when cached idToken is expired and clears stale sessions on InteractionRequiredAuthError', async () => {
+    const svc = TestBed.inject(AzureAuthService);
+    await ready(svc);
+
+    const mkJwt = (expDeltaS: number) => {
+      const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + expDeltaS }));
+      return `eyJhbGciOiJSUzI1NiJ9.${payload}.sig`;
+    };
+    const expiredJwt = mkJwt(-600);
+    const freshJwt = mkJwt(3600);
+
+    const fake = fakeMsal({
+      acquireTokenSilent: vi
+        .fn()
+        .mockResolvedValueOnce({ idToken: expiredJwt })
+        .mockResolvedValueOnce({ idToken: freshJwt }),
+    });
+    attach(svc, fake);
+    svc.currentAccount.set({ username: 'vincent@kuroliv.ch', idToken: expiredJwt } as any);
+    svc.isAuthenticated.set(true);
+
+    const tok = await svc.getIdToken();
+    expect(tok).toBe(freshJwt);
+    expect(fake.acquireTokenSilent).toHaveBeenCalledTimes(2);
+    expect(fake.acquireTokenSilent.mock.calls[1][0].forceRefresh).toBe(true);
+
+    // Dead refresh token on an old session -> flips isAuthenticated false cleanly
+    fake.acquireTokenSilent.mockRejectedValue(
+      new InteractionRequiredAuthError('expired_grant', 'corr-1'),
+    );
+    const tok2 = await svc.getIdToken();
+    expect(tok2).toBeNull();
+    expect(svc.isAuthenticated()).toBe(false);
+    expect(svc.loginError()).toContain('session expired');
   });
 });

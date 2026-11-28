@@ -223,25 +223,58 @@ export class AzureAuthService {
     }
   }
 
+  private isJwtFresh(token: string | undefined | null): boolean {
+    if (!token) return false;
+    try {
+      const parts = token.split('.');
+      if (parts.length !== 3) return false;
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (typeof payload?.exp !== 'number') return false;
+      return payload.exp > Math.floor(Date.now() / 1000) + 60;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Acquire an Entra ID token (`aud = AZURE_CLIENT_ID`) verifiable by
-   * Kubotics-Backend via Microsoft's public JWKS keys. Never triggers a
-   * disruptive full-page redirect during background polling; falls back to
-   * cached account `idToken` if silent refresh fails transiently.
+   * Kubotics-Backend via Microsoft's public JWKS keys.
+   * - Uses the exact login scope set (`User.Read` + OIDC) so MSAL hits the
+   *   cached entry and silently refreshes expired 1h ID tokens via refresh token.
+   * - If the refresh token itself has expired (old browser session), marks the
+   *   session unauthenticated with a clear message instead of failing with 401.
    */
   async getIdToken(): Promise<string | null> {
     if (!this.msalInstance) return null;
     const account = this.currentAccount();
     if (!account) return null;
 
+    const scopes = ['User.Read', 'openid', 'profile', 'email'];
     try {
       const tokenResponse = await this.msalInstance.acquireTokenSilent({
-        scopes: ['openid', 'profile', 'email'],
+        scopes,
         account,
       });
-      return tokenResponse.idToken || account.idToken || null;
-    } catch {
-      return account.idToken || null;
+      if (this.isJwtFresh(tokenResponse.idToken)) {
+        return tokenResponse.idToken;
+      }
+      // Cached access token was still valid, or idToken rotated stale -> force refresh
+      const refreshed = await this.msalInstance.acquireTokenSilent({
+        scopes,
+        account,
+        forceRefresh: true,
+      });
+      return refreshed.idToken || null;
+    } catch (error) {
+      if (this.isJwtFresh(account.idToken)) {
+        return account.idToken!;
+      }
+      if (error instanceof InteractionRequiredAuthError) {
+        this.isAuthenticated.set(false);
+        this.currentAccount.set(null);
+        this.loginError.set('Your Microsoft 365 session expired — tap "Sign in with Microsoft 365" to continue.');
+      }
+      return null;
     }
   }
 }
