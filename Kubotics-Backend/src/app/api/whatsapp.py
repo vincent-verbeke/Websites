@@ -186,6 +186,52 @@ async def _maybe_route_operator(
     return True
 
 
+def _log_status_updates(payload: Any) -> None:
+    """Log Meta delivery-status callbacks (sent/delivered/read/failed).
+
+    2026-11-29 (Vincent: "whatsapp confirmation not received"): every Graph
+    send returned 200 + wamid, yet delivery could not be observed because the
+    webhook dropped `statuses` unlogged. Failures carry the Meta error code
+    (131047 = no service window, 131026 = blocked/undeliverable, 470 = number
+    not on WhatsApp, ...). Cheap, shape-defensive, never raises.
+    """
+    if not isinstance(payload, dict):
+        return
+    entries = payload.get("entry")
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        changes = entry.get("changes")
+        if not isinstance(changes, list):
+            continue
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            value = change.get("value")
+            if not isinstance(value, dict):
+                continue
+            statuses = value.get("statuses")
+            if not isinstance(statuses, list):
+                continue
+            for st in statuses:
+                if not isinstance(st, dict):
+                    continue
+                sid = st.get("id")
+                status = st.get("status")
+                ts = st.get("timestamp")
+                errors = st.get("errors") or []
+                if status == "failed" or errors:
+                    logger.warning(
+                        "[WhatsApp] status FAILED id=%s ts=%s errors=%s",
+                        sid, ts, errors)
+                else:
+                    logger.info(
+                        "[WhatsApp] status %s id=%s ts=%s",
+                        status, sid, ts)
+
+
 def _walk_message_lists(payload: Any) -> Iterator[list[dict[str, Any]]]:
     """Yield the mutable message lists of a Meta webhook payload (shape-defensive)."""
     if not isinstance(payload, dict):
@@ -376,6 +422,10 @@ async def receive_webhook(
         payload = await request.json()
     except Exception:  # noqa: BLE001 -- keep Meta's always-200 behavior on garbage payloads
         return {"status": "ok", "detail": "invalid json ignored"}
+
+    # sent/delivered/read/failed callbacks share this endpoint — log them so
+    # "sent (wamid)" can be told apart from actual delivery (see helper docstring).
+    _log_status_updates(payload)
 
     # Operator-lane fast path: insert rows first, then strip those messages from
     # the payload so the background agent_core path never sees them.

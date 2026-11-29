@@ -1,0 +1,53 @@
+# WhatsApp outbound: Meta status-callback logging (delivery ground truth)
+
+**Status: Ready for Review** · Machine: KuroLIV laptop · Updated: 2026-11-29
+
+## Trigger
+
+Vincent (2026-11-29 11:04): "whatsapp confirmation not received, pls review" —
+the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) returned
+`{"ok":true,"wamid":"wamid.HBgL…","to":"41797481975"}` at 10:40 and 11:04 UTC.
+
+## Investigation findings (read-only, 2026-11-29)
+
+- [x] Cloud send path healthy: **zero `Send text error` lines in CloudWatch for 3 days**; every
+      Graph call `200 + wamid` (27 sends in 3d; 9+ today incl. trading-watch every 2 h).
+- [x] Recipient correct: `to = 41797481975` = `trusted_senders` (`+41797481975`) = the number whose
+      inbound rows (…#156, last **2026-11-28 05:10 UTC**) reach `needle_inbox`.
+- [x] Sending identity healthy: phone `1360576267140443` = **+41 78 220 68 96 "Kubotics"**,
+      `status=CONNECTED`, `quality_rating=GREEN` (Graph live query with task-def token).
+- [x] **Observability gap found:** `receive_webhook` only processes `value.messages` — Meta's
+      `value.statuses` (sent/delivered/read/**failed** + error codes) are dropped **unlogged**,
+      so "accepted by Meta" can never be told apart from "delivered to handset".
+- [x] Recurring complaint: needle row **#148 (2026-11-27 15:28) "Pls review why I did not get any rep…"**
+      — same symptom two days earlier.
+- [x] **Status callbacks DO arrive, 1:1 with sends:** 147 `POST /api/whatsapp/webhook` in 2d;
+      e.g. our 10:40:34 send → callback POST at **10:40:35**, 11:04:47 → **11:04:49**,
+      trading-watch 06:38 → 06:38:32, 08:39 → 08:39:05. Meta's sent/delivered/failed
+      verdicts reach `receive_webhook` within ~1 s — and are dropped without logging
+      (the gap this patch closes).
+- [x] Session window: last inbound Nov 28 05:10 UTC → sends today are >24 h later yet still 200
+      (Meta did not reject → window ≥ current age at send time); window enforcement alone does
+      not explain acceptance.
+
+## Fix
+
+- [x] `src/app/api/whatsapp.py`: new `_log_status_updates(payload)` called from `receive_webhook`
+      — `INFO` for sent/delivered/read, `WARNING` with Meta `errors[]` (codes 131047 / 131026 / 470 …)
+      for failures; shape-defensive, never raises, no behavior change to routing.
+- [x] `tests/test_whatsapp_status_log.py`: delivered→info, failed→warning+131047, garbage never
+      raises, inbound-only payloads log nothing.
+- [x] Local gate `uv run --frozen pytest -q` — **see session output** (must be green before push).
+- [ ] Push to `main` → root `deploy.yml` (pytest-gated) builds + rolls `kubotics-backend-service`
+      — **awaiting GO** (live-service deploy).
+- [ ] After deploy: trigger/receive one message → confirm `[WhatsApp] status …` lines appear in
+      `/ecs/kubotics-backend`; read the failure code if still undelivered.
+- [ ] Ask Vincent: did ANY of today's messages arrive (trading-watch 00:36–10:39 UTC every 2 h,
+      needle answers 05:20/07:14, confirmations 10:40/11:04)? — discriminates "all Meta→handset
+      broken" vs "specific message overlooked".
+
+## Open hypotheses (ranked, to be closed by the status logs)
+
+1. Meta accepts → async `failed` (blocked / 131026 / 470) — invisible until this patch.
+2. Messages delivered to the correct chat but overlooked (thread with "Kubotics", possibly muted).
+3. Service-window edge behaviour (>24 h) accepted-then-dropped.
