@@ -103,7 +103,7 @@ jobs:
                   safe="/",
               )
               url = (f"{G}/users/{UPN}/drive/root:/{path}:/children"
-                     "?$select=name,size,lastModifiedDateTime&$top=100")
+                     "?$select=id,name,size,lastModifiedDateTime,folder,file&$top=100")
               r = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok['access_token']}"})
               try:
                   resp = urllib.request.urlopen(r, timeout=30)
@@ -117,7 +117,7 @@ jobs:
                                 f"{it.get('size'):>9}  {it.get('name')}")
                       # Files Vincent added TODAY get fetched (Graph fetch-when-needed,
                       # backend identity - no local hydration). -> ./new_scans/...
-                      if (not it.get("folder")
+                      if (it.get("file")
                               and (it.get("lastModifiedDateTime") or "").startswith("2026-11-29")):
                           c_url = f"{G}/users/{UPN}/drive/items/{it['id']}/content"
                           c_req = urllib.request.Request(
