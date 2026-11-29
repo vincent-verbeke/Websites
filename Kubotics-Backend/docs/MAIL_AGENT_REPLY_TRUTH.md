@@ -51,3 +51,26 @@ thank-you. The classifier HAD read the body (`classify_message` receives
   Vincent for approval (per his instruction).
 * Consider `MAIL_AGENT_MODE=observe` for high-tier contacts (tier gating
   for auto-send) so important relationships always get a human pass.
+
+## Second incident (2026-11-29) — machine mail answered
+
+12:30-12:32 UTC the agent auto-replied TWICE to `security@account.meta.com`
+("Use 368749 to get back into your account" — a Meta login code), quoting the
+code back; both replies bounced (NDN). Ledger review showed 8 such replies
+to Meta security codes since 11-11, plus ricardo/sonetel/ecopower platform
+notifications (full evidence + the revalidation list: 
+`docs/features/mail-agent-reply-gate.md`). The hard filters only catch
+literal `no-reply@*` addresses and machine HEADERS — `security@account.meta.com`
+carries neither, and the classifier saw a "personal" notification.
+
+### Fix (2026-11-29, same day)
+
+* Deterministic exclusion lists (`MAIL_AGENT_EXCLUDE_SENDERS` /
+  `MAIL_AGENT_EXCLUDE_SUBJECTS`) before any LLM call + send-time recheck.
+* LLM **reply gate** before compose: `go` | `hold` | `never`, fail-closed;
+  "when in doubt hold".
+* In-doubt drafts land in `needs_review` and appear in the 19:00 daily
+  WhatsApp summary for evening authorization (`POST /mail/messages/{id}/
+  approve` / `dismiss`); sure messages still auto-send.
+* Tests: 510 passed.
+

@@ -142,12 +142,20 @@ combine with `and`. Fallback if it ever misbehaves: fetch sent Items since
 `now-7d` once per cycle (metadata only), build a conversationId set in
 memory — mailbox volume makes this cheap.
 
-### 3.3 Two LLM calls maximum per candidate message
+### 3.3 Three LLM calls maximum per candidate message
 
 1. **Classify** → strict JSON: `language`, `category`, `criticality`,
    `spam_probability`, `summary`, `requires_expertise`.
-2. **Compose** → the reply body (HTML + text), only when the decision says
-   "reply".
+2. **Reply gate** (added 2026-11-29, `MAIL_AGENT_GATE_ENABLED`, see
+   `docs/features/mail-agent-reply-gate.md`) → `go` | `hold` | `never`,
+   only for messages the matrix wants to answer: `never` = machine mail
+   (never sent), `hold` = in doubt → draft kept for the 19:00 daily
+   WhatsApp summary (Vincent authorizes in the evening), `go` = sure →
+   compose + send. Fail-closed: gate errors defer/park, never send.
+   Deterministic exclusion lists (`MAIL_AGENT_EXCLUDE_SENDERS` /
+   `_SUBJECTS`) die before ANY of these calls.
+3. **Compose** → the reply body (HTML + text), only when the decision says
+   "reply" and the gate said "go" (or "hold", draft only).
 
 Hard-filtered senders (own mail incl. all aliases, autoreplies, mailing
 lists, noreply — §3.4) never reach the LLM. **Unknown senders DO get call

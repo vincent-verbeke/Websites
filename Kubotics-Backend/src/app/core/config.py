@@ -214,6 +214,25 @@ class Settings(BaseSettings):
     MAIL_AGENT_ALERT_WINDOW_START: str = "07:30"
     MAIL_AGENT_ALERT_WINDOW_END: str = "22:00"
     MAIL_AGENT_ALERT_TZ: str = "Europe/Zurich"
+    # 2026-11-29 incident (docs/features/mail-agent-reply-gate.md): deterministic
+    # never-answer list, seeded from the reviewed Sent items so obvious machine
+    # mail dies BEFORE any LLM call. Senders = exact address or "@domain"
+    # (matches every address at that domain); subjects = case-insensitive
+    # substrings. Vincent revalidates the seeds — keep them minimal.
+    MAIL_AGENT_EXCLUDE_SENDERS: str = (
+        "@account.meta.com,@facebookmail.com,info@ricardo.ch,"
+        "support@sonetel.com,info@ecopower.be,notifications@link.com"
+    )
+    MAIL_AGENT_EXCLUDE_SUBJECTS: str = (
+        "get back into your account,undeliverable,receipt"
+    )
+    # 2026-11-29: LLM critical check (go | hold | never) before compose.
+    # never -> ignored, hold -> draft kept for the daily WhatsApp summary at
+    # MAIL_AGENT_SUMMARY_TIME (Europe/Zurich) so Vincent can authorize it in
+    # the evening; go -> compose + send as before. Fail-closed: gate errors
+    # defer, they never send.
+    MAIL_AGENT_GATE_ENABLED: bool = True
+    MAIL_AGENT_SUMMARY_TIME: str = "19:00"
 
     # --- Lead follow-up state machine (docs/LEAD_FOLLOWUP_PLAN.md; Vincent
     #     2026-11-15) -------------------------------------------------------

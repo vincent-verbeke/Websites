@@ -47,6 +47,10 @@ def test_status_reports_effective_config(monkeypatch):
     assert d["llm_chain"] == "mimo,openai,gemini,xai"  # Q3 order visible
     assert d["alert_window"] == "07:30-22:00 Europe/Zurich"  # Q11
     assert d["unknown_policy"] == "auto"               # Q2
+    assert d["gate_enabled"] is True                    # 2026-11-29 critical check
+    assert "@account.meta.com" in d["exclude_senders"]  # reviewed Sent items
+    assert "get back into your account" in d["exclude_subjects"]
+    assert d["summary_time"] == "19:00 Europe/Zurich"   # evening authorization
     assert d["state_counts"] == {"received": 3, "replied": 1}
     assert d["watermark"] == "2026-11-08T10:00:00Z"
     assert d["last_cycle"]["claimed"] == 0
@@ -107,4 +111,94 @@ def test_router_is_mounted_in_openapi():
     spec = client.get("/api/v1/openapi.json").json()   # app.openapi_url is prefixed
     paths = [p for p in spec["paths"] if p.startswith("/api/v1/mail/")]
     assert {"/api/v1/mail/status", "/api/v1/mail/senders",
-            "/api/v1/mail/messages", "/api/v1/mail/poll"} <= set(paths)
+            "/api/v1/mail/messages", "/api/v1/mail/poll",
+            "/api/v1/mail/messages/{message_id}/approve",
+            "/api/v1/mail/messages/{message_id}/dismiss"} <= set(paths)
+
+
+# --- evening authorization: approve / dismiss (2026-11-29) -------------------
+
+class _RowRes:
+    def __init__(self, row):
+        self._row = row
+
+    def scalar_one_or_none(self):
+        return self._row
+
+
+class _RowDb:
+    """Single-row session stand-in for approve/dismiss."""
+
+    def __init__(self, row):
+        self.row = row
+        self.commits = 0
+
+    async def execute(self, *_a, **_k):
+        return _RowRes(self.row)
+
+    async def commit(self):
+        self.commits += 1
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _held_row(**kw):
+    import uuid as _uuid
+
+    from app.models.mail_agent import MailMessage
+
+    defaults = {"id": _uuid.uuid4(),
+                "internet_message_id": f"<held-{_uuid.uuid4()}@test>",
+                "sender": "security@account.meta.com", "subject": "held item",
+                "state": "needs_review",
+                "reply_text": "<p>Kubot draft ...</p>", "classification": {}}
+    defaults.update(kw)
+    return MailMessage(**defaults)
+
+
+def test_approve_flips_held_draft_into_send_queue(monkeypatch):
+    row = _held_row()
+    monkeypatch.setattr(api, "AsyncSessionLocal", lambda: _RowDb(row))
+
+    r = client.post(f"/api/v1/mail/messages/{row.id}/approve", headers=AUTH)
+
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "id": str(row.id), "state": "classified"}
+    assert row.state == "classified"          # send_ready picks it up next cycle
+    assert row.classification["approved_at"]  # audit stamp
+
+
+def test_approve_rejects_wrong_state_and_missing_draft(monkeypatch):
+    replied = _held_row(state="replied")
+    monkeypatch.setattr(api, "AsyncSessionLocal", lambda: _RowDb(replied))
+    r = client.post(f"/api/v1/mail/messages/{replied.id}/approve", headers=AUTH)
+    assert r.status_code == 409 and "needs_review" in r.json()["detail"]
+
+    no_draft = _held_row(reply_text=None)
+    monkeypatch.setattr(api, "AsyncSessionLocal", lambda: _RowDb(no_draft))
+    r = client.post(f"/api/v1/mail/messages/{no_draft.id}/approve", headers=AUTH)
+    assert r.status_code == 409 and "no draft" in r.json()["detail"]
+    assert no_draft.state == "needs_review"   # untouched
+
+
+def test_approve_404_for_unknown_message(monkeypatch):
+    monkeypatch.setattr(api, "AsyncSessionLocal", lambda: _RowDb(None))
+    r = client.post("/api/v1/mail/messages/00000000-0000-0000-0000-000000000000"
+                    "/approve", headers=AUTH)
+    assert r.status_code == 404
+
+
+def test_dismiss_drops_waiting_item_with_audit(monkeypatch):
+    row = _held_row()
+    monkeypatch.setattr(api, "AsyncSessionLocal", lambda: _RowDb(row))
+
+    r = client.post(f"/api/v1/mail/messages/{row.id}/dismiss", headers=AUTH)
+
+    assert r.status_code == 200
+    assert row.state == "ignored_unknown"
+    assert row.summary == "dismissed:api"
+    assert row.classification["dismissed_at"]

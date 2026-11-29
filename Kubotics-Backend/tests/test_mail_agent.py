@@ -485,3 +485,97 @@ def test_pick_compose_body_raw_prose_wins_without_json():
     junk_json = '{"no_known": 1}'   # json without body keys -> keep raw text
     assert pick_compose_body(junk_json) == junk_json
 
+
+# --- 2026-11-29: exclusion list, reply gate, 19:00 summary -------------------
+# (docs/features/mail-agent-reply-gate.md — sent-items review that day found
+#  8 auto-replies to security@account.meta.com login codes, ricardo/sonetel
+#  notifications, ...)
+def test_gate_and_exclusion_config_defaults():
+    assert settings.MAIL_AGENT_GATE_ENABLED is True
+    assert settings.MAIL_AGENT_SUMMARY_TIME == "19:00"
+    assert "@account.meta.com" in settings.MAIL_AGENT_EXCLUDE_SENDERS
+    assert "@facebookmail.com" in settings.MAIL_AGENT_EXCLUDE_SENDERS
+    assert "info@ricardo.ch" in settings.MAIL_AGENT_EXCLUDE_SENDERS
+    assert "get back into your account" in settings.MAIL_AGENT_EXCLUDE_SUBJECTS
+
+
+def test_parse_exclude_senders_splits_domains_and_exact():
+    exact, domains = ma.parse_exclude_senders(
+        "@account.meta.com, info@ricardo.ch , , @Facebookmail.com, @noTld")
+    assert exact == {"info@ricardo.ch"}
+    assert domains == {"account.meta.com", "facebookmail.com"}   # @noTld dropped
+
+
+def test_exclude_filter_sender_domain_subject_and_pass():
+    senders = "@account.meta.com,info@ricardo.ch"
+    subjects = "get back into your account,receipt"
+    assert (ma.exclude_filter("security@account.meta.com", "anything",
+                              senders, subjects) == "sender:@account.meta.com")
+    assert (ma.exclude_filter("INFO@Ricardo.ch", "x",
+                              senders, subjects) == "sender:info@ricardo.ch")
+    assert (ma.exclude_filter("anyone@x.ch", "Please Use 99 To Get Back Into Your Account",
+                              senders, subjects)
+            == "subject:get back into your account")
+    assert (ma.exclude_filter("anything@b.ch", "your payment receipt attached",
+                              senders, subjects) == "subject:receipt")
+    # real human mail passes untouched
+    assert ma.exclude_filter("liz.mallet@hotmail.com", "Fw: lieferung kave",
+                             senders, subjects) is None
+    assert ma.exclude_filter("liz.mallet@hotmail.com", None,
+                             senders, subjects) is None
+
+
+def test_summary_time_reached_boundaries():
+    tz = "Europe/Zurich"
+    assert ma.summary_time_reached(datetime(2026, 11, 29, 18, 59,
+                                            tzinfo=ZoneInfo(tz)), tz, "19:00") is False
+    assert ma.summary_time_reached(datetime(2026, 11, 29, 19, 0,
+                                            tzinfo=ZoneInfo(tz)), tz, "19:00") is True
+    assert ma.summary_time_reached(datetime(2026, 11, 29, 21, 59,
+                                            tzinfo=ZoneInfo(tz)), tz, "19:00") is True
+
+
+def test_daily_summary_text_lists_items_with_approve_link():
+    import uuid as _uuid
+    row = MailMessage(id=_uuid.uuid4(), sender="security@account.meta.com",
+                      subject="Use 368749 to get back into your account",
+                      state="needs_review",
+                      classification={"gate": {"decision": "hold",
+                                               "reason": "automated login code"}})
+    txt = ma.daily_summary_text([row])
+    assert "awaiting your call" in txt
+    assert "[hold]" in txt and "security@account.meta.com" in txt
+    assert f"POST /api/v1/mail/messages/{row.id}/approve" in txt
+    assert len(txt) <= 3800
+    # cap-blocked rows (no gate) still show with their state tag
+    blocked = MailMessage(id=_uuid.uuid4(), sender="a@b.ch", subject="s",
+                          state="needs_review", summary="cap_reached:limit_20",
+                          classification={})
+    txt2 = ma.daily_summary_text([blocked])
+    assert "[needs_review]" in txt2 and "cap_reached" in txt2
+
+
+def test_normalize_gate_accepts_go_hold_never_and_rejects_junk():
+    from app.services import mail_llm
+    assert mail_llm.normalize_gate({"decision": " HOLD ", "reason": "bank"}) == {
+        "decision": "hold", "reason": "bank"}
+    assert mail_llm.normalize_gate({"decision": "never"}) == {
+        "decision": "never", "reason": ""}
+    for junk in ({}, {"decision": "maybe"}, {"decision": None}, {"nope": 1}):
+        try:
+            mail_llm.normalize_gate(junk)
+            raise AssertionError(f"must reject: {junk!r}")
+        except ValueError:
+            pass
+
+
+def test_build_gate_user_carries_their_actual_message():
+    from app.services import mail_llm
+    user = mail_llm.build_gate_user(
+        sender="sec@x.ch", subject="Hello", message_body="their real words",
+        message_summary="one line summary",
+        classification={"category": "informational", "criticality": "normal",
+                        "spam_probability": 0.1})
+    assert "sec@x.ch" in user and "their real words" in user
+    assert "one line summary" in user
+    assert "informational / normal" in user

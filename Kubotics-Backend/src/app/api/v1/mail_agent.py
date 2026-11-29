@@ -15,6 +15,8 @@ Plan: docs/KUBOT_MAIL_AGENT_PLAN.md §6 (build step 5).
 from __future__ import annotations
 
 import re
+import uuid
+from datetime import UTC, datetime
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -102,6 +104,11 @@ async def mail_status() -> dict:
         "poll_interval_s": settings.MAIL_AGENT_POLL_INTERVAL_S,
         "only_senders": settings.MAIL_AGENT_ONLY_SENDERS,
         "unknown_policy": settings.MAIL_AGENT_UNKNOWN_POLICY,
+        "gate_enabled": settings.MAIL_AGENT_GATE_ENABLED,
+        "exclude_senders": settings.MAIL_AGENT_EXCLUDE_SENDERS,
+        "exclude_subjects": settings.MAIL_AGENT_EXCLUDE_SUBJECTS,
+        "summary_time": (f"{settings.MAIL_AGENT_SUMMARY_TIME} "
+                         f"{settings.MAIL_AGENT_ALERT_TZ}"),
         "llm_chain": settings.MAIL_AGENT_LLM_CHAIN,
         "llm_providers_configured": [p.name for p in mail_llm.provider_chain()],
         "alert_window": (f"{settings.MAIL_AGENT_ALERT_WINDOW_START}-"
@@ -193,6 +200,60 @@ async def list_messages(state: str | None = Query(default=None),
                         limit: int = Query(default=50, ge=1, le=MAX_MESSAGES)) -> dict:
     rows = await _list_messages(state, limit)
     return {"messages": rows, "count": len(rows)}
+
+
+@router.post("/messages/{message_id}/approve")
+async def approve_message(message_id: uuid.UUID) -> dict:
+    """Evening authorization (2026-11-29): send a held/blocked draft.
+
+    Only ``needs_review`` rows WITH a completed draft are approvable — the
+    send path re-checks exclusions, Phase-B, daily cap and the 24h cooldown,
+    so safety rails still apply after approval. The actual POST happens on
+    the next poll cycle (marker semantics unchanged)."""
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(
+            select(MailMessage).where(MailMessage.id == message_id)
+        )).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        if row.state != "needs_review":
+            raise HTTPException(status_code=409,
+                                detail=f"state={row.state} — only needs_review "
+                                       "rows can be approved")
+        if not (row.reply_text or "").strip():
+            raise HTTPException(
+                status_code=409,
+                detail="no draft to send (compose never completed) — "
+                       "answer this one in Outlook instead")
+        cls = dict(row.classification or {})
+        cls["approved_at"] = datetime.now(UTC).isoformat()
+        row.classification = cls
+        row.state = "classified"      # send_ready picks it up next cycle
+        row.error = None
+        await db.commit()
+    return {"ok": True, "id": str(row.id), "state": row.state}
+
+
+@router.post("/messages/{message_id}/dismiss")
+async def dismiss_message(message_id: uuid.UUID) -> dict:
+    """Evening triage: drop a waiting item (never answered, audit kept)."""
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(
+            select(MailMessage).where(MailMessage.id == message_id)
+        )).scalar_one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        if row.state not in ("needs_review", "send_failed"):
+            raise HTTPException(status_code=409,
+                                detail=f"state={row.state} — only needs_review/"
+                                       "send_failed rows can be dismissed")
+        cls = dict(row.classification or {})
+        cls["dismissed_at"] = datetime.now(UTC).isoformat()
+        row.classification = cls
+        row.state = "ignored_unknown"
+        row.summary = "dismissed:api"
+        await db.commit()
+    return {"ok": True, "id": str(row.id), "state": row.state}
 
 
 @router.post("/poll")

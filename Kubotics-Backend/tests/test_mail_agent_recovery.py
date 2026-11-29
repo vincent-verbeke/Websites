@@ -38,6 +38,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from app.core.config import settings
@@ -122,6 +124,16 @@ class _GraphSpy:
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+@pytest.fixture(autouse=True)
+def _summary_latch_default(monkeypatch):
+    """send_ready's 19:00 summary block (2026-11-29) is time-of-day
+    dependent — default to 'already sent today' so it never consumes the
+    scripted _FakeDb responses. The dedicated summary test overrides this."""
+    async def _latched(_today):
+        return True
+    monkeypatch.setattr(ma, "_summary_latched", _latched)
 
 
 def _row(**kw) -> MailMessage:
@@ -435,6 +447,8 @@ _CLS_OK = ({"language": "en", "category": "informational", "criticality": "norma
             "spam_probability": 0.1, "summary": "informational mail",
             "personal_email": True},
            "mimo", "mimo-v2.6-flash")
+_GATE_GO = ({"decision": "go", "reason": "clear human correspondence"},
+            "mimo", "mimo-v2.6-flash")
 _COMPOSE_OK = ("<p>Thanks Liz — Kubot here.</p>", "mimo", "mimo-v2.6-flash")
 _OVERRIDES = {"liz.mallet@kuroliv.ch": {"tier": "contact", "note": "partner",
                                         "display_name": "Liz"}}
@@ -445,9 +459,9 @@ _DETAIL_OK = {"internetMessageHeaders": [],
 
 
 def _stub_pipeline(monkeypatch, row, *, detail=_DETAIL_OK, classify=_CLS_OK,
-                   compose=_COMPOSE_OK, only="", mode="auto"):
+                   compose=_COMPOSE_OK, gate=_GATE_GO, only="", mode="auto"):
     """Stub every network/LLM seam of process_pending; return call recorder."""
-    calls = {"detail": [], "classify": [], "compose": [], "event": []}
+    calls = {"detail": [], "classify": [], "gate": [], "compose": [], "event": []}
 
     async def _detail_fn(_client, mid):
         calls["detail"].append(mid)
@@ -473,6 +487,12 @@ def _stub_pipeline(monkeypatch, row, *, detail=_DETAIL_OK, classify=_CLS_OK,
             raise classify
         return classify
 
+    async def _gate_fn(**kwargs):
+        calls["gate"].append(kwargs)
+        if isinstance(gate, Exception):
+            raise gate
+        return gate
+
     async def _compose_fn(**kwargs):
         calls["compose"].append(kwargs)
         if isinstance(compose, Exception):
@@ -487,6 +507,7 @@ def _stub_pipeline(monkeypatch, row, *, detail=_DETAIL_OK, classify=_CLS_OK,
     monkeypatch.setattr(ma, "load_overrides", _overrides_fn)
     monkeypatch.setattr(ma, "record_classification_event", _event_fn)
     monkeypatch.setattr(ma.mail_llm, "classify_message", _classify_fn)
+    monkeypatch.setattr(ma.mail_llm, "gate_reply", _gate_fn)
     monkeypatch.setattr(ma.mail_llm, "compose_reply", _compose_fn)
     monkeypatch.setattr(ma, "AsyncSessionLocal",
                         lambda: _FakeDb([[], [row]]))  # requeue-select, rows-select
@@ -782,3 +803,160 @@ def test_probe_providers_uses_explicit_chain_and_model_override():
     assert results[0]["name"] == "gemini"
     assert results[0]["model"] == "gemini-2.5-flash"
     assert results[0]["ok"] is True
+
+# --- 2026-11-29 reply gate (docs/features/mail-agent-reply-gate.md) ----------
+
+def test_process_pending_gate_never_skips_compose_and_keeps_audit(monkeypatch):
+    """Machine mail the gate rejects must never be drafted or sent."""
+    row = _row(state="received")
+    calls = _stub_pipeline(
+        monkeypatch, row,
+        gate=({"decision": "never", "reason": "automated login code"}, "mimo", "m"))
+
+    stats = _run(ma.process_pending())
+
+    assert stats["ignored"] == 1 and stats["ready"] == 0 and stats["held"] == 0
+    assert row.state == "ignored_spam"
+    assert row.summary.startswith("llm_gate_never:")
+    assert calls["gate"] and calls["compose"] == []
+    cls = row.classification
+    assert cls["gate"]["decision"] == "never"
+    assert cls["gate_provider"] == "mimo" and cls["gate_attempts"] == 0
+    assert calls["event"] == [row.internet_message_id]   # node O audit kept
+
+
+def test_process_pending_gate_hold_keeps_draft_for_evening_summary(monkeypatch):
+    """In doubt -> NOT sent: draft stored, state needs_review, so the 19:00
+    summary can offer it and evening approval can send it directly."""
+    row = _row(state="received")
+    calls = _stub_pipeline(
+        monkeypatch, row,
+        gate=({"decision": "hold", "reason": "bank matter needs Vincent"}, "mimo", "m"))
+
+    stats = _run(ma.process_pending())
+
+    assert stats["held"] == 1 and stats["ready"] == 0 and stats["review"] == 0
+    assert row.state == "needs_review"
+    assert row.reply_text == _COMPOSE_OK[0]      # draft ready for approval
+    assert row.summary.startswith("gate_hold:")
+    assert row.error is None
+    assert calls["compose"] and calls["event"] == [row.internet_message_id]
+
+
+def test_process_pending_gate_outage_defers_and_never_sends(monkeypatch):
+    """Fail-closed: a dead chain parks the row as received (retried), never
+    reaches compose."""
+    row = _row(state="received")
+    calls = _stub_pipeline(monkeypatch, row,
+                           gate=ma.mail_llm.LLMUnavailable("chain down"))
+
+    stats = _run(ma.process_pending())
+
+    assert stats["deferred"] == 1 and stats["review"] == 0
+    assert row.state == "received"
+    assert row.error.startswith("gate:LLMUnavailable")
+    assert row.classification["gate_attempts"] == 1
+    assert calls["compose"] == [] and calls["event"] == []
+
+
+def test_process_pending_gate_parks_at_attempt_five(monkeypatch):
+    row = _row(state="received", classification={"gate_attempts": 4})
+    _stub_pipeline(monkeypatch, row,
+                   gate=ma.mail_llm.LLMUnavailable("chain down"))
+
+    stats = _run(ma.process_pending())
+
+    assert stats["review"] == 1 and stats["deferred"] == 0
+    assert row.state == "needs_review"           # visible in the evening summary
+    assert row.classification["gate_attempts"] == 5
+
+
+def test_process_pending_gate_disabled_bypasses_the_gate(monkeypatch):
+    row = _row(state="received")
+    calls = _stub_pipeline(monkeypatch, row)
+    monkeypatch.setattr(settings, "MAIL_AGENT_GATE_ENABLED", False)
+
+    stats = _run(ma.process_pending())
+
+    assert calls["gate"] == []
+    assert stats["ready"] == 1 and row.state == "classified"
+
+
+def test_process_pending_exclusion_list_blocks_before_any_network(monkeypatch):
+    """2026-11-29 seed: security@account.meta.com dies before the detail fetch."""
+    row = _row(state="received", sender="security@account.meta.com",
+               subject="Use 368749 to get back into your account")
+    monkeypatch.setattr(settings, "MAIL_AGENT_EXCLUDE_SENDERS", "@account.meta.com")
+    monkeypatch.setattr(settings, "MAIL_AGENT_EXCLUDE_SUBJECTS", "")
+    calls = _stub_pipeline(monkeypatch, row)
+
+    stats = _run(ma.process_pending())
+
+    assert stats["ignored"] == 1
+    assert row.state == "ignored_spam"
+    assert row.summary == "exclude:sender:@account.meta.com"
+    assert calls["detail"] == [] and calls["classify"] == []
+    assert calls["gate"] == [] and calls["compose"] == []
+
+
+# --- 19:00 daily summary (send_ready step 4) ---------------------------------
+
+def test_send_ready_daily_summary_lists_waiting_items_once(monkeypatch):
+    """At/after 19:00 (inside the alert window): ONE WhatsApp summary of all
+    waiting items with approve links, then latched for the rest of the day."""
+    held = _row(state="needs_review", sender="security@account.meta.com",
+                subject="Use 368749 to get back into your account",
+                classification={"gate": {"decision": "hold",
+                                         "reason": "automated login code"}})
+    wa = _FakeWhatsApp(ok=True)
+    latched: dict = {"today": None}
+    monkeypatch.setattr(settings, "MAIL_AGENT_ALERT_WINDOW_START", "00:00")
+    monkeypatch.setattr(settings, "MAIL_AGENT_ALERT_WINDOW_END", "23:59")
+    monkeypatch.setattr(settings, "MAIL_AGENT_SUMMARY_TIME", "00:00")  # reached any hour
+    monkeypatch.setattr(ma, "whatsapp_service", wa)
+
+    async def _not_latched(_today):
+        return False
+
+    async def _do_latch(today):
+        latched["today"] = today
+
+    monkeypatch.setattr(ma, "_summary_latched", _not_latched)
+    monkeypatch.setattr(ma, "_latch_summary", _do_latch)
+    # execute order: sent_today, ready, capped, alerts pending, summary waiting
+    monkeypatch.setattr(ma, "AsyncSessionLocal",
+                        lambda: _FakeDb([[], [], [0], [], [held]]))
+
+    stats = _run(ma.send_ready())
+
+    assert stats["daily_summary"] == 1
+    assert latched["today"] is not None
+    assert len(wa.calls) == 1
+    text = wa.calls[0][1]
+    assert "awaiting your call" in text
+    assert "security@account.meta.com" in text
+    assert f"/api/v1/mail/messages/{held.id}/approve" in text
+
+
+def test_send_ready_daily_summary_stays_silent_when_nothing_waiting(monkeypatch):
+    monkeypatch.setattr(settings, "MAIL_AGENT_ALERT_WINDOW_START", "00:00")
+    monkeypatch.setattr(settings, "MAIL_AGENT_ALERT_WINDOW_END", "23:59")
+    monkeypatch.setattr(settings, "MAIL_AGENT_SUMMARY_TIME", "00:00")
+    wa = _FakeWhatsApp(ok=True)
+    monkeypatch.setattr(ma, "whatsapp_service", wa)
+
+    async def _not_latched(_today):
+        return False
+
+    async def _do_latch(_today):
+        raise AssertionError("must not latch when there is nothing to summarize")
+
+    monkeypatch.setattr(ma, "_summary_latched", _not_latched)
+    monkeypatch.setattr(ma, "_latch_summary", _do_latch)
+    monkeypatch.setattr(ma, "AsyncSessionLocal",
+                        lambda: _FakeDb([[], [], [0], [], []]))
+
+    stats = _run(ma.send_ready())
+
+    assert stats["daily_summary"] == 0
+    assert wa.calls == []

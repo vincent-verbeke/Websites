@@ -7,6 +7,9 @@ Build step 3/5 (plan docs/KUBOT_MAIL_AGENT_PLAN.md §3.3/§5/§9):
   (GitHub secret, §7.3) or model is missing are SKIPPED, first success wins —
   the chain works before ``MIMO_API_KEY``/``XAI_API_KEY`` exist.
 * ``classify`` -> strict JSON (language/category/criticality/spam/personal).
+* ``gate`` (2026-11-29, call #2) -> ``go`` | ``hold`` | ``never`` — the
+  critical check BEFORE any reply is formulated; ``never``/``hold`` never
+  send without Vincent (hold drafts wait for the 19:00 daily summary).
 * ``compose`` -> reply BODY only; the §5.6 signature (KuroLIV block + accent
   Kubot tag + kubotics.ch promo, Vincent's Q8 proposal) is appended
   programmatically by ``finalize_reply`` so the sign-off is never LLM-invented
@@ -349,7 +352,80 @@ async def classify_message(*, sender: str, subject: str, body: str,
     return normalize_classification(raw), provider, model
 
 
-# --- compose (call #2, plan §3.3/§5) ------------------------------------------
+# --- reply gate (call #2 since 2026-11-29, docs/features/mail-agent-reply-gate.md) --
+
+GATE_SYSTEM = (
+    "You are the reply-safety gate for Kubot, the personal digital AI "
+    "assistant of Vincent Verbeke (Kubotics / KuroLIV GmbH, Switzerland). "
+    "Before ANY reply is drafted you decide whether an automatic reply from "
+    "Vincent's assistant is appropriate. Answer ONLY with one compact JSON "
+    "object, no prose: {\"decision\": \"go\"|\"hold\"|\"never\", "
+    "\"reason\": \"one short line\"}. "
+    "\"never\" = the message is machine-generated or a one-way notification "
+    "nobody should ever answer: login/security/password codes, account or "
+    "device alerts, verification codes, receipts and payment confirmations, "
+    "delivery notices, automated invoices/statements from systems, "
+    "newsletters, marketplace/service platform alerts, out-of-office and "
+    "auto-acknowledgements, bounce notices, mail from no-reply addresses; "
+    "a reply would be wrong, impossible, or would look like answering a "
+    "robot. "
+    "\"hold\" = a human likely wrote it, but you are NOT certain an "
+    "automatic reply is safe or wanted: legal/financial/banking matters, "
+    "complaints, important or high-status contacts, unclear intent, "
+    "anything Vincent should personally see before his assistant answers on "
+    "his behalf; held items are listed to Vincent every evening so he can "
+    "authorize them. "
+    "\"go\" = clearly human correspondence where a short, safe "
+    "acknowledgement or holding reply is expected and unlikely to be wrong. "
+    "When in doubt choose \"hold\", never \"go\". Never choose \"never\" "
+    "for obviously human personal or business mail."
+)
+
+
+def build_gate_user(*, sender: str, subject: str, message_body: str | None,
+                    message_summary: str | None, classification: dict) -> str:
+    return (
+        f"sender: {sender}\n"
+        f"subject: {subject or '(none)'}\n"
+        f"classification: {classification.get('category')} / "
+        f"{classification.get('criticality')} "
+        f"(spam {classification.get('spam_probability')})\n"
+        + (f"summary: {message_summary}\n" if message_summary else "")
+        + "--- message ---\n"
+        f"{(message_body or '(empty)')[:BODY_LIMIT]}"
+    )
+
+
+VALID_GATE_DECISIONS = {"go", "hold", "never"}
+
+
+def normalize_gate(raw: dict) -> dict:
+    """Validate gate output; raises ValueError on junk (-> defer, never send)."""
+    decision = str(raw.get("decision", "")).strip().lower()
+    if decision not in VALID_GATE_DECISIONS:
+        raise ValueError(f"bad gate decision: {raw.get('decision')!r}")
+    return {"decision": decision,
+            "reason": str(raw.get("reason") or "")[:300]}
+
+
+async def gate_reply(*, sender: str, subject: str, message_body: str | None,
+                     message_summary: str | None,
+                     classification: dict) -> tuple[dict, str, str]:
+    """Critical check BEFORE formulating any reply (Vincent 2026-11-29).
+
+    Returns ``(normalized, provider, model)``; raises ``LLMUnavailable``
+    (caller defers — fail-closed, a dead chain must never send) or
+    ``ValueError`` on unparseable output.
+    """
+    user = build_gate_user(sender=sender, subject=subject,
+                           message_body=message_body,
+                           message_summary=message_summary,
+                           classification=classification)
+    raw, provider, model = await chat_json(GATE_SYSTEM, user)
+    return normalize_gate(raw), provider, model
+
+
+# --- compose (call #3, plan §3.3/§5) ------------------------------------------
 
 REPLY_RULES = {
     "thank_you": (

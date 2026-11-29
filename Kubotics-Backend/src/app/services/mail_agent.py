@@ -129,6 +129,54 @@ def header_hard_filter(headers: dict[str, str]) -> str | None:
     return None
 
 
+def parse_exclude_senders(csv: str) -> tuple[set[str], set[str]]:
+    """MAIL_AGENT_EXCLUDE_SENDERS -> (exact addresses, domains).
+
+    Entry ``@example.com`` matches every address at that domain, any other
+    entry is an exact lowercase address. Seeded 2026-11-29 from the reviewed
+    Sent items (docs/features/mail-agent-reply-gate.md) — Vincent revalidates.
+    """
+    exact: set[str] = set()
+    domains: set[str] = set()
+    for raw in (csv or "").split(","):
+        entry = raw.strip().lower()
+        if not entry:
+            continue
+        if entry.startswith("@"):
+            if "." in entry[1:]:
+                domains.add(entry[1:])
+            # "@noTld"-style junk is dropped, never matched
+        elif "@" in entry:
+            exact.add(entry)
+    return exact, domains
+
+
+def exclude_filter(sender: str, subject: str | None, senders_csv: str,
+                   subjects_csv: str) -> str | None:
+    """Deterministic never-answer list (2026-11-29 incident) — reason or None.
+
+    Case-insensitive: exact sender, sender domain, then subject substring.
+    Runs BEFORE any LLM call so machine mail (login codes, receipts, ...)
+    costs nothing and can never be answered even if the classifier would
+    approve it. ``security@account.meta.com`` replied 8 times before this.
+    """
+    s = (sender or "").strip().lower()
+    exact, domains = parse_exclude_senders(senders_csv)
+    if s and s in exact:
+        return f"sender:{s}"
+    if "@" in s:
+        domain = s.rsplit("@", 1)[-1]
+        if domain in domains:
+            return f"sender:@{domain}"
+    subj = (subject or "").strip().lower()
+    if subj:
+        for raw in (subjects_csv or "").split(","):
+            pattern = raw.strip().lower()
+            if pattern and pattern in subj:
+                return f"subject:{pattern}"
+    return None
+
+
 def plan_scan(messages: list[dict], base: str | None, ledger_empty: bool,
               known_ids: set[str]) -> tuple[list[dict], str | None, bool]:
     """Decide what this cycle claims (PC-A rounds 19/20 semantics, DB-backed).
@@ -410,7 +458,7 @@ async def run_once() -> dict:
             await mark_ignored(m["internetMessageId"], reason)
             stats["ignored"] += 1
 
-    # step 3 pipeline: detail -> header filters -> route -> classify -> decide -> compose
+    # step 3 pipeline: detail -> filters -> route -> classify -> decide -> gate -> compose
     for key, val in (await process_pending()).items():
         stats[f"proc_{key}"] = val
     # step 4: send ready replies + flush windowed WhatsApp alerts
@@ -625,6 +673,7 @@ async def _requeue_parked_llm_failures(db, stats) -> int:
             or_(
                 MailMessage.error.like("classify:LLMUnavailable%"),
                 MailMessage.error.like("compose:LLMUnavailable%"),
+                MailMessage.error.like("gate:LLMUnavailable%"),
                 and_(MailMessage.error.like("detail_fetch:%"),
                      MailMessage.error.not_like("%HTTP 4%"),
                      MailMessage.error.not_like("%message_not_found%")),
@@ -644,10 +693,13 @@ async def _requeue_parked_llm_failures(db, stats) -> int:
 
 async def process_pending(limit: int = 50) -> dict:
     """Take ``received`` rows through detail -> filters -> route -> classify ->
-    decide -> compose. Send + WhatsApp happen in step 4 (rows end in
-    ``classified`` / ``notify_only`` / ``ignored_*`` / ``needs_review``)."""
+    decide -> reply gate (2026-11-29) -> compose. Send + WhatsApp happen in
+    step 4 (rows end in ``classified`` / ``notify_only`` / ``ignored_*`` /
+    ``needs_review`` — gate holds land in ``needs_review`` with a draft for
+    the 19:00 daily summary)."""
     stats = {"taken": 0, "ready": 0, "ignored": 0, "restricted": 0,
-             "review": 0, "deferred": 0, "notify_only": 0, "requeued": 0}
+             "review": 0, "deferred": 0, "notify_only": 0, "requeued": 0,
+             "held": 0}
     async with AsyncSessionLocal() as db:
         await _requeue_parked_llm_failures(db, stats)   # self-heal first
         await db.commit()
@@ -669,7 +721,7 @@ async def process_pending(limit: int = 50) -> dict:
                 await _process_row(client, db, row, only, tier_map, overrides,
                                    contacts, stats)
                 await db.commit()   # per-row: a later throttle keeps earlier work
-                if row.category:     # classification completed -> plan node O
+                if row.category and row.state != "received":  # plan node O
                     await record_classification_event(db, row)
                     await db.commit()
         await db.commit()
@@ -684,6 +736,15 @@ async def _process_row(client, db, row, only, tier_map, overrides, contacts,
         row.state = "ignored_unknown"
         row.summary = "restricted:phase_b_only_senders"
         stats["restricted"] += 1
+        return
+    # 2026-11-29 deterministic exclusion list — BEFORE detail fetch/LLM
+    xreason = exclude_filter(sender, row.subject,
+                             settings.MAIL_AGENT_EXCLUDE_SENDERS,
+                             settings.MAIL_AGENT_EXCLUDE_SUBJECTS)
+    if xreason:
+        row.state = "ignored_spam"
+        row.summary = f"exclude:{xreason}"[:500]
+        stats["ignored"] += 1
         return
     try:
         detail = await fetch_message_detail(client, row.internet_message_id)
@@ -781,6 +842,7 @@ async def _process_row(client, db, row, only, tier_map, overrides, contacts,
         "reason": action["reason"], "provider": provider, "model": model,
         "rcpt_count": rcpt_count,   # Q14: replyAll <= 3, else sender-only
         "llm_attempts": int((row.classification or {}).get("llm_attempts", 0)),
+        "gate_attempts": int((row.classification or {}).get("gate_attempts", 0)),
     }
     row.llm_provider, row.llm_model = provider, model
 
@@ -796,6 +858,38 @@ async def _process_row(client, db, row, only, tier_map, overrides, contacts,
         row.state = "classified"          # observe: classify only, no compose (§3.3)
         stats["ready"] += 1
         return
+
+    # --- critical check BEFORE formulating any reply (Vincent 2026-11-29,
+    #     docs/features/mail-agent-reply-gate.md): go -> compose + send,
+    #     never -> ignored, hold -> draft + evening summary. Fail-closed. ---
+    gate: dict | None = None
+    if settings.MAIL_AGENT_GATE_ENABLED:
+        try:
+            gate, gprovider, gmodel = await mail_llm.gate_reply(
+                sender=sender, subject=row.subject or "",
+                message_body=body_text, message_summary=cls.get("summary"),
+                classification=cls)
+        except (mail_llm.LLMUnavailable, ValueError) as exc:
+            attempts = int((row.classification or {}).get("gate_attempts", 0)) + 1
+            row.classification = {**(row.classification or {}),
+                                  "gate_attempts": attempts}
+            row.error = f"gate:{type(exc).__name__}: {exc}"[:500]
+            if attempts >= 5:
+                row.state = "needs_review"   # parked, never silently sent
+                stats["review"] += 1
+            else:
+                stats["deferred"] += 1        # keep received -> retried next cycle
+            return
+        except GraphThrottled:
+            raise
+        row.classification = {**(row.classification or {}),
+                              "gate": gate, "gate_provider": gprovider,
+                              "gate_model": gmodel, "gate_attempts": 0}
+        if gate["decision"] == "never":
+            row.state = "ignored_spam"
+            row.summary = f"llm_gate_never:{gate['reason']}"[:500]
+            stats["ignored"] += 1
+            return
 
     try:
         reply_html, cprovider, cmodel = await mail_llm.compose_reply(
@@ -819,13 +913,23 @@ async def _process_row(client, db, row, only, tier_map, overrides, contacts,
     row.reply_text = reply_html
     row.classification = {**(row.classification or {}),
                           "compose_provider": cprovider, "compose_model": cmodel}
-    row.state = "classified"             # step 4 sends (marker semantics)
-    stats["ready"] += 1
+    if gate is not None and gate["decision"] == "hold":
+        # in doubt -> NOT sent: draft kept, listed in the 19:00 WhatsApp
+        # summary, Vincent authorizes via POST /mail/messages/{id}/approve
+        row.state = "needs_review"
+        row.summary = f"gate_hold:{gate['reason']}"[:500]
+        row.error = None
+        stats["held"] += 1
+    else:
+        row.state = "classified"             # step 4 sends (marker semantics)
+        stats["ready"] += 1
 
 
 # --- step 4: send path + WhatsApp notifications (plan §3.4/§4.2, Q6/Q11) ------
 
 CAP_NOTICE_DATASET = "kubot_cap_notice"
+SUMMARY_DATASET = "kubot_mail_daily_summary"
+SUMMARY_MAX_ROWS = 10
 
 
 def _hhmm(value: str) -> tuple[int, int]:
@@ -864,6 +968,31 @@ def alert_text(priority: str, tier: str, category: str, sender: str,
     return line[:3800]   # Meta limit 4096, keep headroom (whatsapp_service splits anyway)
 
 
+def summary_time_reached(now: datetime, tz_name: str, hhmm: str) -> bool:
+    """2026-11-29: the daily summary fires at MAIL_AGENT_SUMMARY_TIME (19:00)
+    local time and stays armed for the rest of the alert window."""
+    local = now.astimezone(ZoneInfo(tz_name))
+    h, m = _hhmm(hhmm)
+    return local.hour * 60 + local.minute >= h * 60 + m
+
+
+def daily_summary_text(rows: list[MailMessage]) -> str:
+    """One WhatsApp message: everything awaiting Vincent's evening call."""
+    head = (f"Kubot mail summary — {len(rows)} item(s) awaiting your call "
+            "(approve sends the draft, dismiss drops it):")
+    lines = [head]
+    for r in rows:
+        cls = r.classification or {}
+        gate = cls.get("gate") if isinstance(cls.get("gate"), dict) else {}
+        reason = (gate.get("reason") or r.summary or r.error or "")[:160]
+        tag = gate.get("decision") or r.state or "?"
+        lines.append(f"- [{tag}] {r.sender} — {(r.subject or '(no subject)')[:80]}")
+        if reason:
+            lines.append(f"  {reason}")
+        lines.append(f"  approve: POST /api/v1/mail/messages/{r.id}/approve")
+    return "\n".join(lines)[:3800]   # Meta 4096 limit, headroom kept
+
+
 async def _cap_notice_latched(today: str) -> bool:
     async with AsyncSessionLocal() as db:
         row = (await db.execute(
@@ -884,6 +1013,30 @@ async def _latch_cap_notice(today: str) -> None:
             row.payload = {"date": today}
         else:
             db.add(DeviceSnapshotCache(dataset=CAP_NOTICE_DATASET,
+                                       payload={"date": today}))
+        await db.commit()
+
+
+async def _summary_latched(today: str) -> bool:
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(
+            select(DeviceSnapshotCache).where(
+                DeviceSnapshotCache.dataset == SUMMARY_DATASET)
+        )).scalar_one_or_none()
+        return bool(row and isinstance(row.payload, dict)
+                    and row.payload.get("date") == today)
+
+
+async def _latch_summary(today: str) -> None:
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(
+            select(DeviceSnapshotCache).where(
+                DeviceSnapshotCache.dataset == SUMMARY_DATASET)
+        )).scalar_one_or_none()
+        if row:
+            row.payload = {"date": today}
+        else:
+            db.add(DeviceSnapshotCache(dataset=SUMMARY_DATASET,
                                        payload={"date": today}))
         await db.commit()
 
@@ -923,7 +1076,7 @@ async def send_ready(limit: int = 20) -> dict:
     """
     stats = {"sent": 0, "cap_blocked": 0, "cooldown_skip": 0, "failed": 0,
              "alerts_sent": 0, "alerts_pending": 0, "cap_notice": 0,
-             "observe_skip": 0}
+             "observe_skip": 0, "excluded": 0, "daily_summary": 0}
     now = datetime.now(UTC)
     only = parse_only_senders(settings.MAIL_AGENT_ONLY_SENDERS)
     in_window = in_alert_window(
@@ -964,6 +1117,17 @@ async def send_ready(limit: int = 20) -> dict:
             # must never reach the send path (empty-comment send guard)
             if not (row.reply_text or "").strip():
                 stats["observe_skip"] += 1
+                continue
+            # 2026-11-29: exclusion list re-checked at send time (defensive —
+            # a row classified BEFORE the list shipped must not go out)
+            xres = exclude_filter(row.sender, row.subject,
+                                  settings.MAIL_AGENT_EXCLUDE_SENDERS,
+                                  settings.MAIL_AGENT_EXCLUDE_SUBJECTS)
+            if xres:
+                row.state = "ignored_spam"
+                row.summary = f"exclude:{xres}"[:500]
+                await db.commit()
+                stats["excluded"] += 1
                 continue
             # Phase-B gate re-checked at send time (defensive)
             if only and (row.sender or "").lower() not in only:
@@ -1077,6 +1241,30 @@ async def send_ready(limit: int = 20) -> dict:
                 else:
                     logger.warning("[mail-agent] WhatsApp alert failed for %s — retrying next cycle",
                                    row.internet_message_id[:40])
+
+        # --- 19:00 daily summary (Vincent 2026-11-29: "if in doubt, daily
+        # summary at 7pm — we can still authorize specific actions in the
+        # evening; when sure, answer automatically") ---
+        if (in_window
+                and summary_time_reached(now, settings.MAIL_AGENT_ALERT_TZ,
+                                         settings.MAIL_AGENT_SUMMARY_TIME)):
+            today = now.astimezone(ZoneInfo(settings.MAIL_AGENT_ALERT_TZ)).date().isoformat()
+            if not await _summary_latched(today):
+                waiting = (await db.execute(
+                    select(MailMessage).where(
+                        MailMessage.state.in_(["needs_review", "send_failed"]))
+                    .order_by(MailMessage.received_at.asc())
+                    .limit(SUMMARY_MAX_ROWS)
+                )).scalars().all()
+                if waiting:
+                    ok, _, _ = await whatsapp_service.send_text_message(
+                        settings.MAIL_AGENT_NOTIFY_PHONE,
+                        daily_summary_text(list(waiting)))
+                    if ok:
+                        await _latch_summary(today)
+                        stats["daily_summary"] = 1
+                    else:
+                        logger.warning("[mail-agent] daily summary WhatsApp failed — retrying")
     return stats
 
 
