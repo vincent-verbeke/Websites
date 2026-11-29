@@ -8,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.binance_executor import router as binance_executor_router
 from app.api.v1.channel_adapters import router as channel_adapters_router
 from app.api.v1.cloud_dashboard import router as cloud_dashboard_router
+from app.api.v1.contact_email import legacy_mail_router
+from app.api.v1.contact_email import router as contact_email_router
 from app.api.v1.endpoints import router as api_v1_router
 from app.api.v1.ha_bridge import router as ha_bridge_router
 from app.api.v1.ibkr_mcp import router as ibkr_mcp_router
@@ -213,6 +215,8 @@ async def health_check():
 
 # Include API V1 Router
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)
+app.include_router(contact_email_router, prefix=settings.API_V1_STR)
+app.include_router(legacy_mail_router, prefix="/mail")
 app.include_router(channel_adapters_router, prefix=settings.API_V1_STR)
 app.include_router(cloud_dashboard_router, prefix=settings.API_V1_STR)
 # trading watcher control/status (/api/v1/trading/watch/{test,status})

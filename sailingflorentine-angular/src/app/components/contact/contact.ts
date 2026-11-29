@@ -175,7 +175,9 @@ export class ContactComponent {
     const emailData: EmailData = {
       to: ['vincent.verbeke@kuroliv.ch', 'liz.mallet@kuroliv.ch'],
       subject: `Sailing Florentine Contact: ${this.subject()} (${this.name()})`,
-      body_text: `Name: ${this.name()}\nEmail: ${this.email()}\n\nMessage:\n${this.message()}`
+      body_text: `Name: ${this.name()}\nEmail: ${this.email()}\n\nMessage:\n${this.message()}`,
+      reply_to: this.email().trim() || undefined,
+      website: 'sailingflorentine.com'
     };
 
     this.emailService.sendEmail(emailData).subscribe({

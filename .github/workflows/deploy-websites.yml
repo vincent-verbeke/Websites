@@ -1,0 +1,91 @@
+name: Deploy Portfolio Websites to AWS S3 & CloudFront
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'kuroliv-angular/**'
+      - '2thecloud-angular/**'
+      - 'sailingflorentine-angular/**'
+      - 'angerik-angular/**'
+      - '.github/workflows/deploy-websites.yml'
+  workflow_dispatch:
+
+env:
+  AWS_REGION: eu-central-1
+
+jobs:
+  deploy-sites:
+    name: Build & Deploy ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    environment: Kubotics Prod
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: KuroLIV
+            dir: kuroliv-angular
+            project: kuroliv-angular
+            bucket: kurolivsite
+            dist_id: E3T46B31LGOXI0
+          - name: 2TheCloud
+            dir: 2thecloud-angular
+            project: 2thecloud-angular
+            bucket: 2thecloud
+            dist_id: E3ELT2B4TTPERO
+          - name: SailingFlorentine
+            dir: sailingflorentine-angular
+            project: sailingflorentine-angular
+            bucket: sailingflorentine.com
+            dist_id: E3SXKIE4OZ2FLK
+          - name: Angerik
+            dir: angerik-angular
+            project: angerik-angular
+            bucket: angerik
+            dist_id: E3HZAE2KZY9BVI
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: ${{ matrix.dir }}
+        run: npm ci
+
+      - name: Build Angular Application
+        working-directory: ${{ matrix.dir }}
+        env:
+          CI: true
+        run: npm run build
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync Static Site to S3 (${{ matrix.bucket }})
+        run: |
+          set -euo pipefail
+          BUILD_OUT="${{ matrix.dir }}/dist/${{ matrix.project }}/browser"
+          aws s3 sync "$BUILD_OUT/" "s3://${{ matrix.bucket }}/" \
+            --delete --exclude "*.html" \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 sync "$BUILD_OUT/" "s3://${{ matrix.bucket }}/" \
+            --exclude "*" --include "*.html" \
+            --cache-control "no-cache, must-revalidate"
+
+      - name: Invalidate CloudFront Distribution (${{ matrix.dist_id }})
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ matrix.dist_id }}" \
+            --paths "/*"

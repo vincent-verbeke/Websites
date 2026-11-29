@@ -25,6 +25,20 @@ class Settings(BaseSettings):
         "https://www.qbotics.ch",
         "http://qbotics.ch",
         "http://www.qbotics.ch",
+        "https://kuroliv.ch",
+        "https://www.kuroliv.ch",
+        "https://2thecloud.ch",
+        "https://www.2thecloud.ch",
+        "https://2thecloud.info",
+        "https://www.2thecloud.info",
+        "https://sailingflorentine.com",
+        "https://www.sailingflorentine.com",
+        "https://sailingflorentine.ch",
+        "https://www.sailingflorentine.ch",
+        "https://angerik.ch",
+        "https://www.angerik.ch",
+        "https://angerik.be",
+        "https://www.angerik.be",
         "http://localhost:4200",
         "http://127.0.0.1:4200",
     ]
@@ -82,6 +96,21 @@ class Settings(BaseSettings):
     
     # Security & API Auth
     API_SECRET_KEY: str = "change-this-in-production-use-aws-secrets-manager"
+
+    # Public website contact forms (decommissioning api.akuris.ch/mail/send-email)
+    # Fixed token required in X-Form-Token or Authorization: Bearer <token>,
+    # paired with a strict server-side recipient allowlist (no open relay).
+    CONTACT_FORM_TOKEN: str = "b4MdWYsWeOtnQAagzsCXZCvA4YMJtM1DAPPQWNBgl8w"
+    CONTACT_FORM_ALLOWED_RECIPIENTS: str = (
+        "vincent.verbeke@kuroliv.ch,liz.mallet@kuroliv.ch,info@kuroliv.ch,"
+        "vincent@kubotics.ch,sales@kubotics.ch,info@kubotics.ch,"
+        "info@angerik.ch,info@angerik.be,info@2thecloud.ch,"
+        "info@sailingflorentine.com,info@sailingflorentine.ch"
+    )
+    CONTACT_FORM_RATE_LIMIT_MAX: int = 10
+    CONTACT_FORM_RATE_LIMIT_WINDOW_S: int = 600
+    LEAD_NOTIFY_EMAIL_ENABLED: bool = True
+    LEAD_NOTIFY_EMAIL_TO: str = "vincent.verbeke@kuroliv.ch"
 
     # needle3 orchestrator intake
     NEEDLE_TOKEN: str = ""

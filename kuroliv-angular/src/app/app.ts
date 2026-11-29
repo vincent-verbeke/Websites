@@ -23,14 +23,14 @@ export class App {
 
   /**
    * Compute visibility based on URL.
-   * Hide Header/Footer for the Hero page (/) and the AI-Trading Dashboard (/aitrading)
+   * Hide Header/Footer for the Hero page (/)
    * to ensure a full-screen executive experience.
    */
   protected showHeaderFooter = computed(() => {
     const event = this.currentUrl() as NavigationEnd;
     const url = event ? event.urlAfterRedirects : this.router.url;
     
-    // Exact match for root and aitrading paths
-    return url !== '/' && url !== '/aitrading';
+    // Exact match for root path
+    return url !== '/';
   });
 }

@@ -1,10 +1,12 @@
 import asyncio
+import html
 import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.db.session import get_db
 from app.schemas.dto import (
     ChatAgentResponse,
@@ -710,16 +712,59 @@ async def _llm_chat_reply(payload: ChatMessagePayload) -> str | None:
     return _strip_chat_markdown(text) or None
 
 
+async def _notify_new_lead_email(payload: InboundLeadCreate, resp: LeadResponse) -> None:
+    """Best-effort internal M365 email alert when a website lead form is submitted."""
+    if not settings.LEAD_NOTIFY_EMAIL_ENABLED:
+        return
+    recipients = [
+        addr.strip()
+        for addr in (settings.LEAD_NOTIFY_EMAIL_TO or "").split(",")
+        if "@" in addr.strip()
+    ]
+    if not recipients:
+        return
+    full_name = " ".join(p for p in (payload.first_name, payload.last_name) if p).strip() or "Website Lead"
+    subject = f"Kubotics Lead ({payload.primary_interest or 'General'}): {full_name}"
+    lines = [
+        f"Name: {full_name}",
+        f"Email: {payload.email}",
+        f"Phone: {payload.phone or 'N/A'}",
+        f"Company: {payload.company_name or 'N/A'}",
+        f"Interest: {payload.primary_interest or 'General'}",
+        f"UTM Source/Campaign: {payload.utm_source or '-'} / {payload.utm_campaign or '-'}",
+        f"Contact ID: {resp.contact_id}",
+        "",
+        "Description / Message:",
+        payload.project_description or "(none)",
+    ]
+    body_html = (
+        "<div style=\"font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111;\">"
+        f"<pre style=\"font-family:inherit;white-space:pre-wrap;margin:0;\">{html.escape(chr(10).join(lines))}</pre>"
+        "</div>"
+    )
+    try:
+        await m365_service.send_email(
+            to_recipients=recipients,
+            subject=re.sub(r"[\r\n]+", " ", subject)[:250],
+            body_html=body_html,
+            reply_to=str(payload.email),
+        )
+    except Exception as exc:  # noqa: BLE001 — never fail CRM lead capture on notification
+        logger.warning("[LeadNotify] Best-effort email notification failed: %s", exc)
+
+
 @router.post("/leads", response_model=LeadResponse, status_code=status.HTTP_201_CREATED)
 async def submit_lead(payload: InboundLeadCreate, db: AsyncSession = Depends(get_db)):
     """Receives website contact forms and creates normalized Contact, Address, and Channel records."""
     try:
-        return await lead_service.process_inbound_lead(payload, db)
+        lead_resp = await lead_service.process_inbound_lead(payload, db)
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to record lead: {str(e)}",
         )
+    await _notify_new_lead_email(payload, lead_resp)
+    return lead_resp
 
 
 @router.post("/chat/message", response_model=ChatAgentResponse)
