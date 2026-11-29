@@ -34,3 +34,64 @@ jobs:
           curl -sS -w "\nHTTP_CODE=%{http_code}\n" --max-time 300 \
             -X POST -H "Authorization: Bearer ${API_SECRET_KEY}" \
             "https://api.kubotics.ch/api/v1/invoices/run?dry_run=true"
+
+      - name: Raw Graph drive probe (diagnose the 403 with the backend's own cert)
+        env:
+          AZURE_CLIENT_CERT_KEY: ${{ secrets.AZURE_CLIENT_CERT_KEY }}
+          AZURE_CLIENT_CERT_THUMBPRINT: ${{ secrets.AZURE_CLIENT_CERT_THUMBPRINT }}
+        run: |
+          python3 - <<'PYEOF'
+          import base64, hashlib, json, os, time, uuid, urllib.request, urllib.parse
+
+          TENANT = "aef12348-a49b-42b9-93e5-b8d23baaa54c"
+          CLIENT = "7246abc4-b1d9-47d7-b8be-2e791de2f407"   # Kubotics-Agent-Platform
+          UPN = "vincent.verbeke@kuroliv.ch"
+          try:
+              from cryptography.hazmat.primitives import hashes
+              from cryptography.hazmat.primitives.asymmetric import padding
+          except ImportError:
+              import subprocess; subprocess.check_call(["pip", "install", "-q", "cryptography"])
+              from cryptography.hazmat.primitives import hashes
+              from cryptography.hazmat.primitives.asymmetric import padding
+
+          key_pem = os.environ["AZURE_CLIENT_CERT_KEY"].replace("\\n", "\n")
+          key = __import__("cryptography.hazmat.primitives.serialization", fromlist=["load_pem_private_key"]).load_pem_private_key(key_pem.encode(), password=None)
+          b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+          x5t = b64(bytes.fromhex(os.environ["AZURE_CLIENT_CERT_THUMBPRINT"]))
+          now = int(time.time())
+          h = {"alg": "RS256", "typ": "JWT", "x5t": x5t}
+          p = {"iss": CLIENT, "sub": CLIENT,
+               "aud": f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token",
+               "jti": str(uuid.uuid4()), "iat": now, "exp": now + 600}
+          si = (b64(json.dumps(h, separators=(",", ":")).encode()) + "." +
+                b64(json.dumps(p, separators=(",", ":")).encode())).encode()
+          sig = key.sign(si, padding.PKCS1v15(), hashes.SHA256())
+          assertion = si.decode() + "." + b64(sig)
+
+          data = urllib.parse.urlencode({
+              "grant_type": "client_credentials", "client_id": CLIENT,
+              "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+              "client_assertion": assertion, "scope": "https://graph.microsoft.com/.default"}).encode()
+          req = urllib.request.Request(f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token", data=data)
+          tok = json.load(urllib.request.urlopen(req, timeout=30))
+          import base64 as _b
+          claims = json.loads(_b.urlsafe_b64decode(tok["access_token"].split(".")[1] + "=="))
+          print("TOKEN roles:", sorted(claims.get("roles") or []))
+
+          G = "https://graph.microsoft.com/v1.0"
+          tests = [
+              f"/users/{UPN}/drive/root?$select=id",
+              f"/users/{UPN}/drive/root:/Documents/KuroLIV GmbH/Boekhouding/Invoices Incoming:/children?$select=name&$top=3",
+              "/users/" + UPN + "/drive/root/search?q=&$select=name,path&$top=3",
+              "/users/" + UPN + "/drive/search?q=&$select=name,path&$top=3",
+          ]
+          for t in tests:
+              url = G + t.replace(" ", "%20")
+              r = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok['access_token']}"})
+              try:
+                  resp = urllib.request.urlopen(r, timeout=30)
+                  body = resp.read().decode()[:300]
+                  print(f"{resp.status} {t[:90]}\n     {body}")
+              except urllib.error.HTTPError as e:
+                  print(f"{e.code} {t[:90]}\n     {e.read().decode()[:400]}")
+          PYEOF
