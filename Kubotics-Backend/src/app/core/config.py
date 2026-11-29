@@ -236,6 +236,58 @@ class Settings(BaseSettings):
     # the M365 organizer mailbox (M365_ORGANIZER_EMAIL -> m365_service's
     # organizer_email), so a duplicate from-address setting would only drift.
 
+    # --- Invoice watch F2 + payment summary F4 (docs/features/invoice-watch-daily.md)
+    # Daily job: fetch invoice-looking emails from the inbox (Graph), file the
+    # attachments into the OneDrive "Invoices Incoming" store
+    # (<base>/<Year> Q<q>/<MM>, same grammar as the local invoice_automation
+    # tool), then optionally email a Bexio "payments needed" summary (F4).
+    # Master switch: default False => maybe_start_invoice_loop() returns None
+    # => NO background task registers and NOTHING is fetched or filed
+    # (same default-off contract as LEAD_FOLLOWUP_ENABLED / MAIL_AGENT_* /
+    # IBKR_*). The /api/v1/invoices/* endpoints stay reachable so the wiring
+    # can be verified BEFORE the flag is flipped.
+    INVOICE_WATCH_ENABLED: bool = False
+    # Local time of the daily run (HH:MM, INVOICE_WATCH_TZ): one run per
+    # local calendar day; the loop ticks every <=60s and fires once the time
+    # is reached. Missed runs are caught up at boot (lookback window below
+    # + basename dedupe make the catch-up idempotent).
+    INVOICE_WATCH_RUN_AT: str = "07:15"
+    INVOICE_WATCH_TZ: str = "Europe/Zurich"
+    # Mailbox to watch; empty -> M365_ORGANIZER_EMAIL (mail_agent.resolve_upn
+    # style fallback).
+    INVOICE_WATCH_UPN: str = ""
+    # How far back the message query looks (receivedDateTime ge now-N). 48h
+    # covers weekends without re-filing (dedupe is by lowercase basename
+    # against a single drive search, so re-runs are safe).
+    INVOICE_WATCH_LOOKBACK_H: int = 48
+    # OneDrive store base folder relative to the mailbox drive root: must
+    # match the invoice_automation store grammar (<Year> Q<q>/<MM> beneath it).
+    INVOICE_WATCH_ONEDRIVE_FOLDER: str = (
+        "Documents/KuroLIV GmbH/Boekhouding/Invoices Incoming"
+    )
+    # Safety valve: True => run_once() only REPORTS what it would file and
+    # never downloads/uploads (the POST /api/v1/invoices/run?dry_run=... arg
+    # overrides per call). Default True: first deploys are report-only until
+    # Files.ReadWrite.All admin consent is granted (see the feature doc).
+    INVOICE_WATCH_DRY_RUN: bool = True
+    # F4: daily "N payment(s) due" email from Bexio purchase bills. Default
+    # False => run_once() skips the Bexio call and the endpoint never sends
+    # (email only ever goes out when payments are actually needed, see
+    # services/invoice_payment_summary.py).
+    INVOICE_PAYMENT_SUMMARY_ENABLED: bool = False
+    # Recipient for the payment summary; empty -> the M365 organizer mailbox.
+    INVOICE_PAYMENT_SUMMARY_TO: str = ""
+    # Bexio OAuth (headless refresh-token grant, same flow/redirect_uri as
+    # the local invoice_automation bexio_client; the refreshed access token is
+    # NEVER persisted). Secrets arrive via env/GitHub secrets, never committed.
+    BEXIO_CLIENT_ID: str = ""
+    BEXIO_CLIENT_SECRET: str = ""
+    BEXIO_REFRESH_TOKEN: str = ""
+    BEXIO_TOKEN_URL: str = (
+        "https://auth.bexio.com/realms/bexio/protocol/openid-connect/token"
+    )
+    BEXIO_API_BASE: str = "https://api.bexio.com"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
