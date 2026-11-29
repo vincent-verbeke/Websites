@@ -10,9 +10,10 @@ Pipeline (one pass = run_once()):
      (is_invoice_candidate — the VERBATIM filter rules of the proven local
      tool `invoice_automation/tools/file_retrieved_invoices.py`: .pdf/.rtf
      only, deny-list first, then require an invoice keyword in name/subject).
-  3. Dedupe by LOWERCASE BASENAME against ONE drive search of the store
-     (re-runs are idempotent; InBexio/-filed copies count as existing too
-     because they live under the same store prefix).
+  3. Dedupe by LOWERCASE BASENAME against a read-only children-WALK of the
+     store (empty-q drive search is denied 403 accessDenied on this tenant
+     even with Files.ReadWrite.All; re-runs stay idempotent; InBexio/-filed
+     copies count as existing too because they live under the same prefix).
   4. File date = the email's receivedDateTime date (YYYY-MM-DD) -> quarter
      folder `<base>/<Year> Q<q>/<MM>` (quarter = (month-1)//3+1), the same
      grammar as the local tool. NOTE: parsing the invoice DATE from the PDF
@@ -54,8 +55,9 @@ logger = logging.getLogger(__name__)
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 
-#: One graph search is enough for dedupe: every file anywhere below this path
-#: (quarter folders, month folders, InBexio/, ...) counts as "already filed".
+#: One recursive children-walk yields the full dedupe set: every file anywhere
+#: below this path (quarter folders, month folders, InBexio/, ...) counts as
+#: "already filed". Empty-q drive search is tenant-denied (403 accessDenied).
 _STORE_PREFIX = ("/" + settings.INVOICE_WATCH_ONEDRIVE_FOLDER.strip("/")).lower()
 
 _FILES_PERM_HINT = (
@@ -264,38 +266,50 @@ async def download_attachment(
 
 
 async def store_index(client: httpx.AsyncClient, upn: str) -> set[str]:
-    """Lowercase basenames of every file under the store prefix (ONE request).
+    """Lowercase basenames of every file under the store prefix (children-walk).
 
-    A 403 propagates as PermissionError with the exact Entra permission the
-    operator must grant ('Files.ReadWrite.All', admin consent). Paths under
-    any InBexio/ subfolder match too — they share the store prefix, so a
-    basename match covers them without extra requests.
+    Drive search with an empty q is answered 403 accessDenied on this tenant
+    even though the token carries Files.ReadWrite.All (verified 2026-11-29,
+    live probe: /drive/root = 200, /root:/<store>:/children = 200, only
+    search(q='') = 403), so dedupe walks folders by id instead: store root,
+    each quarter, each month, each subfolder (InBexio/), following
+    @odata.nextLink pages. ~200 read-only GETs per run, seconds at 07:15.
+    A 403 anywhere still propagates as PermissionError with the exact Entra
+    permission the operator must grant ('Files.ReadWrite.All', admin consent).
     """
-    resp = await client.get(
-        f"{GRAPH_BASE}/users/{upn}/drive/search(q='')?$select=name,path",
-        headers=_auth(),
+    root = (
+        f"{GRAPH_BASE}/users/{upn}/drive/root:/"
+        f"{quote(settings.INVOICE_WATCH_ONEDRIVE_FOLDER.strip('/'), safe='/')}:/children"
+        "?$select=id,name,folder,file"
     )
-    if resp.status_code == 404:
-        # Defensive fallback: some tenants only answer the /root/ form.
-        resp = await client.get(
-            f"{GRAPH_BASE}/users/{upn}/drive/root/search(q='')?$select=name,path",
-            headers=_auth(),
-        )
-    if resp.status_code == 403:
-        raise PermissionError(_FILES_PERM_HINT)
-    if resp.status_code != 200:
-        raise RuntimeError(
-            f"Graph drive search failed (HTTP {resp.status_code}): {resp.text[:200]}"
-        )
     out: set[str] = set()
-    for item in resp.json().get("value") or []:
-        path = item.get("path") or ""
-        if path and not path.startswith("/"):
-            path = "/" + path
-        if path.lower().startswith(_STORE_PREFIX):
-            name = item.get("name")
-            if name:
-                out.add(name.lower())
+    seen: set[str] = set()
+    stack: list[str] = [root]
+    while stack:
+        url: str | None = stack.pop()
+        while url and url not in seen:
+            seen.add(url)
+            resp = await client.get(url, headers=_auth())
+            if resp.status_code == 403:
+                raise PermissionError(_FILES_PERM_HINT)
+            if resp.status_code != 200:
+                raise RuntimeError(
+                    f"Graph drive children-list failed (HTTP {resp.status_code}): "
+                    f"{resp.text[:200]}"
+                )
+            data = resp.json()
+            for item in data.get("value") or []:
+                if item.get("folder"):
+                    if item.get("id"):
+                        stack.append(
+                            f"{GRAPH_BASE}/users/{upn}/drive/items/"
+                            f"{item['id']}/children?$select=id,name,folder,file"
+                        )
+                elif item.get("file"):
+                    name = item.get("name")
+                    if name:
+                        out.add(name.lower())
+            url = data.get("@odata.nextLink")
     return out
 
 

@@ -57,8 +57,16 @@ def _graph_transport(store_items: list[dict] | None = None,
                                            or "%24value" in path):
             return httpx.Response(200, content=b"%PDF-1.4 fake",
                                   headers={"content-type": "application/pdf"})
-        if "drive/search" in path:
-            return httpx.Response(200, json={"value": store_items or []})
+        if path.endswith("/children"):
+            if "/drive/items/" in path:
+                # No folder recursion needed in tests: everything lives at root.
+                return httpx.Response(200, json={"value": []})
+            files = [
+                {"id": f"f{i}", "name": it["name"],
+                 "file": {"mimeType": "application/pdf"}}
+                for i, it in enumerate(store_items or [])
+            ]
+            return httpx.Response(200, json={"value": files})
         if request.method == "PUT" and "/drive/root:" in path:
             return httpx.Response(upload_status, json={"id": "item1"})
         return httpx.Response(404, json={"error": {"message": path}})
