@@ -49,6 +49,9 @@ the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) r
       06:38, both OpenViking confirmations 10:40/11:04) FAILED; sends 00:36–04:47 were in-window.
 - [x] Test message sent 11:26:47 → FAILED 131047 in logs (visible for the first time thanks to
       this patch).
+- [x] **Window-reopen proof:** Vincent texted `Test` (row #157, 11:29 UTC) → confirmation re-sent
+      → `11:29:41 status sent` + `11:29:41 status delivered` (same wamid). Free-form works again
+      inside the window; the logging distinguishes both cases live.
 - [x] After deploy: probe sent → `[WhatsApp] status FAILED … 131047` read from `/ecs/kubotics-backend`.
 - [x] Which messages arrived: **answered by evidence** — everything ≤ Nov 29 04:47 UTC (in window)
       delivered; everything ≥ 05:20 UTC (out of window) failed 131047. No user reply needed.
@@ -58,8 +61,7 @@ the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) r
 - [ ] **Structural fix:** outside-window sends must use an approved **message template** (utility)
       instead of free-form → `whatsapp_service.send_template_message()` + optional `template` field
       on `/api/whatsapp/send`; template creation is brand-visible → **needs Vincent's GO + wording**.
-- [ ] **Immediate unblock:** Vincent messages the bot once (any text) → 24 h window reopens →
-      re-send pending confirmations → verify `delivered` in logs.
+- [ ] **Immediate unblock:** ~~reopens window~~ DONE 11:29 UTC — re-send **delivered** (see above).
 
 ## Open hypotheses (ranked, to be closed by the status logs)
 
