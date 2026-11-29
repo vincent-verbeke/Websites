@@ -202,6 +202,16 @@ def _send_sms(text: str) -> str:
 
 async def _persist_and_notify(problems: list[str], summary: dict,
                               test: bool = False) -> dict:
+    """Persist the event (dashboard recent_alerts + needle3's daily summary).
+
+    Vincent 2026-11-29: "should I take action or not — if not, just keep it
+    in the daily summary." Binance trading runs fully automatic, so LIVE
+    watcher drift (hedge mismatch, funding regime, expected-vs-book) needs no
+    action from him: those events now reach his WhatsApp only via needle3's
+    08:00 daily summary (n3_watchdog queue_info -> digest), never as an
+    immediate push. TEST rows keep the immediate WhatsApp + SMS so the alert
+    channel stays verifiable end-to-end.
+    """
     event_id = make_event_id(problems)
     payload = {"problems": problems, "summary": summary, "test": test}
     async with AsyncSessionLocal() as db:
@@ -209,6 +219,11 @@ async def _persist_and_notify(problems: list[str], summary: dict,
                             sender_id="binance-watcher", payload=payload,
                             status="received"))
         await db.commit()
+    if not test:
+        logger.info("[trading-watch] alert persisted %s "
+                    "(no push — feeds the daily summary)", event_id)
+        return {"event_id": event_id, "whatsapp": False,
+                "sms": "skipped(daily-summary)"}
     header = "TEST — " if test else ""
     text = (f"{header}⚠️ trading-watch (live Binance book):\n- "
             + "\n- ".join(problems)

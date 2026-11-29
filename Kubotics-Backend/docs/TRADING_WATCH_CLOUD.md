@@ -30,22 +30,26 @@ both, and lets needle (PC-A) surface the alerts to Jcode sessions.
 
 Healthy cycle log line: `[trading-watch] ok — {perps, usdt, checked_at}`.
 
-## 3. Alert fan-out (all three, per authorization)
+## 3. Alert fan-out (persist always; push only what needs him)
 
 1. **Persisted event** — row in `inbound_events` with
    `channel="trading_watch"`, `sender_id="binance-watcher"`,
    `event_id="trading-alert-YYYYMMDDHHMM-<sha1_8>"`, `payload={problems,
    summary, test}`. Readable via the existing
    `GET /api/v1/events?channel=trading_watch&limit=…` (needle token).
-2. **WhatsApp** — existing cloud gateway path
-   (`whatsapp_service.send_text_message`) to the operator
-   (`NEEDLE_OPERATOR_SENDERS`, `+41797481975`). Subject to the Meta 24 h
-   window (prompt §9.8) — template fallback is tracked as prompt §9.8/§9.8a.
+2. **WhatsApp** — **test rows only** (Vincent 2026-11-29: "should I take
+   action or not — if not, just keep it in the daily summary"). Binance runs
+   fully automatic, so LIVE watcher drift needs no action from him: live rows
+   persist only and reach his WhatsApp through needle3's 08:00 daily summary
+   (`n3_watchdog.queue_info` → digest). The immediate channel
+   (`whatsapp_service.send_text_message` to `NEEDLE_OPERATOR_SENDERS`) stays
+   for `test:true` rows so E2E stays verifiable. Subject to the Meta 24 h
+   window (prompt §9.8) — template fallback tracked as prompt §9.8/§9.8a.
 3. **SMS (optional)** — AWS SNS `publish(Message, PhoneNumber)` in
    `eu-central-1`, enabled by `TRADING_WATCH_SMS_ENABLED=true`
-   (default **false** until SNS spend/sandbox is confirmed for the account).
-   Failure is returned as a string and logged — WhatsApp stays primary;
-   SMS problems never break the loop.
+   (default **false** until SNS spend/sandbox is confirmed for the account),
+   and likewise **test rows only** now. Failure is returned as a string and
+   logged — SMS problems never break the loop.
 
 **Cooldown:** one shared `TRADING_WATCH_ALERT_COOLDOWN_S` (7 200 s),
 counted from persisted events → survives restarts. `POST …/test` bypasses
@@ -94,9 +98,13 @@ definition and re-run the backend workflow (or register the task def again).
 
 - **PC-A watchdog** (`needle3/n3_watchdog.py`, 15-min timer):
   pulls `GET /api/v1/events?channel=trading_watch&limit=5` with the needle
-  token, compares against a local seen-cursor, and raises **new** alerts as
-  watchdog problems → WhatsApp to Vincent + `needle3.db` events, which Jcode
-  sessions surface via the `status` command.
+  token, compares against a local seen-cursor, and queues **new** events as
+  INFORMATIONAL items — never an immediate push — for its one daily summary
+  WhatsApp at 08:00 Europe/Zurich (`📋 needle3 daily summary`), plus
+  `needle3.db` events which Jcode sessions surface via the `status`
+  command. Only `ACTION_RULES` system problems (error burst, backend down,
+  missed IBKR run, dead site shell) push immediately, each with a `→ do:`
+  step (Vincent 2026-11-29).
 - **Dashboard:** the same events feed is available to the website agent for
   a future alerts widget (no new endpoint needed).
 
