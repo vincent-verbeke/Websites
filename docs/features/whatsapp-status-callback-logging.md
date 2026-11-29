@@ -64,11 +64,16 @@ the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) r
       payload field is strict). **Graceful degradation:** if the auto-template is rejected
       (created-after-deploy order), it logs a warning and retries free-form — never worse than
       before; explicit templates stay strict (502). Gate **470 passed**, pushed 11:43Z.
-- [x] **Template created — user did Option B (UI), in Meta review 12:44Z.** Name must be exactly
-      `reengage_automation_notice` (deployed env default; a mismatch would only log a warning and
-      degrade to free-form, never 502). Once APPROVED, the fallback activates with no code change.
-      Note: the earlier asset_id from the BM-home link was a Facebook Page, not the WABA —
-      API creation from available tokens stays exhausted; UI was the working path.
+- [x] **Template APPROVED (Meta reviewed in ~15 min) — verified end-to-end 14:00Z.**
+      `reengage_automation_notice` on WABA `2296419897787570`: **status=APPROVED**, name exact,
+      lang `en` (matches deploy default), category **MARKETING** (Meta's call, not UTILITY —
+      fine at our volume). E2E: explicit-template send → `200 + wamid`, `mode=template:…` →
+      status callbacks **sent → delivered → read** all logged in prod. Discovered the WABA id
+      via Meta's template-state notification emails (in crm.mail_messages / Recoverable Items —
+      our mail agent purges spam-classified mail). Auto-fallback fires on the next stale window
+      (from ~2026-11-30 11:29Z). Note: the earlier asset_id from the BM-home link was a
+      Facebook Page, not the WABA — API creation from available tokens stays exhausted;
+      UI creation was the working path.
 - [ ] **Immediate unblock:** ~~reopens window~~ DONE 11:29 UTC — re-send **delivered** (see above).
 
 ## Open hypotheses (ranked, to be closed by the status logs)
