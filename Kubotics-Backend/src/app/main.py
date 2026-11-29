@@ -12,6 +12,7 @@ from app.api.v1.endpoints import router as api_v1_router
 from app.api.v1.ha_bridge import router as ha_bridge_router
 from app.api.v1.ibkr_mcp import router as ibkr_mcp_router
 from app.api.v1.ibkr_plan import router as ibkr_plan_router
+from app.api.v1.invoices import router as invoices_router
 from app.api.v1.lead_followup import router as lead_followup_router
 from app.api.v1.mail_agent import router as mail_agent_router
 from app.api.v1.marketing_guard import router as marketing_guard_router
@@ -23,6 +24,7 @@ from app.db.session import Base, engine
 from app.services import binance_executor as binance_executor_service
 from app.services import ibkr_mcp as ibkr_mcp_service
 from app.services import ibkr_plan as ibkr_plan_service
+from app.services import invoice_watch as invoice_watch_service
 from app.services import lead_followup as lead_followup_service
 from app.services import mail_agent as mail_agent_service
 from app.services import needle_watchdog as needle_watchdog_service
@@ -132,7 +134,22 @@ async def lifespan(app: FastAPI):
                     settings.BINANCE_EXECUTOR_CARRY_TICK_S,
                     settings.BINANCE_EXECUTOR_MOMENTUM_TICK_S,
                     settings.BINANCE_EXECUTOR_DRY_RUN)
+    # Daily invoice watch (docs/features/invoice-watch-daily.md) — default OFF:
+    # maybe_start_invoice_loop() returns None unless INVOICE_WATCH_ENABLED is
+    # set, so today's behavior stays untouched (nothing fetched, nothing filed).
+    iv = invoice_watch_service.maybe_start_invoice_loop()
+    if iv is not None:
+        logger.info("[invoice-watch] daily loop started (run_at=%s %s, "
+                    "dry_run=%s, upn=%s)",
+                    settings.INVOICE_WATCH_RUN_AT,
+                    settings.INVOICE_WATCH_TZ,
+                    settings.INVOICE_WATCH_DRY_RUN,
+                    invoice_watch_service.resolve_upn())
     yield
+    if iv is not None:
+        iv.cancel()
+        with suppress(asyncio.CancelledError):
+            await iv
     if be is not None:
         be.cancel()
         with suppress(asyncio.CancelledError):
@@ -223,6 +240,11 @@ app.include_router(ibkr_plan_router, prefix=settings.API_V1_STR)
 # Lead follow-up admin (/api/v1/leads/followup/status + /{contact_id}/stop) —
 # the SCHEDULER itself is gated by LEAD_FOLLOWUP_ENABLED (off by default).
 app.include_router(lead_followup_router, prefix=settings.API_V1_STR)
+
+# Invoice watch admin (/api/v1/invoices/status, /run) — the daily LOOP itself
+# is gated by INVOICE_WATCH_ENABLED (off by default); /run is the manual
+# first-test trigger (docs/features/invoice-watch-daily.md).
+app.include_router(invoices_router, prefix=settings.API_V1_STR)
 
 # Home Assistant outbound cloud bridge (/api/v1/ha/* and /api/ha/* compat)
 app.include_router(ha_bridge_router, prefix=settings.API_V1_STR)
