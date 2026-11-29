@@ -58,9 +58,16 @@ the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) r
 
 ## Residual work (separate, needs user decision)
 
-- [ ] **Structural fix:** outside-window sends must use an approved **message template** (utility)
-      instead of free-form → `whatsapp_service.send_template_message()` + optional `template` field
-      on `/api/whatsapp/send`; template creation is brand-visible → **needs Vincent's GO + wording**.
+- [x] **Structural fix SHIPPED:** commit `0674947` — `send_template_message()` + auto-fallback in
+      `/api/whatsapp/send` (operator lane: `needle_inbox` last `kind='in'` > 24 h → send
+      `reengage_automation_notice`; env `WHATSAPP_REENGAGE_TEMPLATE`; explicit `"template"`
+      payload field is strict). **Graceful degradation:** if the auto-template is rejected
+      (created-after-deploy order), it logs a warning and retries free-form — never worse than
+      before; explicit templates stay strict (502). Gate **470 passed**, pushed 11:43Z.
+- [ ] **Template still to be created on Meta — user pick:** (A) paste WABA id → I POST
+      `reengage_automation_notice` (UTILITY, en, verbatim wording), or (B) create in WhatsApp
+      Manager UI (name/category/language/body documented in session 11:42Z). Until then,
+      stale-window sends degrade to free-form (silent-131047 as before, now logged).
 - [ ] **Immediate unblock:** ~~reopens window~~ DONE 11:29 UTC — re-send **delivered** (see above).
 
 ## Open hypotheses (ranked, to be closed by the status logs)
