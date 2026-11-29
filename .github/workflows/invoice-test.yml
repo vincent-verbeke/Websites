@@ -101,7 +101,8 @@ jobs:
                   "Documents/KuroLIV GmbH/Boekhouding/Invoices Incoming/2026 Q4" + sub,
                   safe="/",
               )
-              url = f"{G}/drive/root:/{path}:/children?$select=name,size,lastModifiedDateTime&$top=100"
+              url = (f"{G}/users/{UPN}/drive/root:/{path}:/children"
+                     "?$select=name,size,lastModifiedDateTime&$top=100")
               r = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok['access_token']}"})
               try:
                   resp = urllib.request.urlopen(r, timeout=30)
