@@ -5,9 +5,18 @@ set -u
 
 PCA_URL="http://<PC_A_IP>:1933"
 PCB_URL="http://<PC_B_IP>:1933"
-CONF_PCA="/etc/openviking/ovcli-pca.conf"
-CONF_PCB="/etc/openviking/ovcli-pcb.conf"
-OV_BIN="${OV_BIN:-/usr/local/bin/ov}"
+CONF_PCA="${OV_HA_CONF_PCA:-/etc/openviking/ovcli-pca.conf}"
+CONF_PCB="${OV_HA_CONF_PCB:-/etc/openviking/ovcli-pcb.conf}"
+# Non-root hosts (laptop / dev PC): fall back to the user config dir
+if [ ! -r "$CONF_PCA" ]; then
+  _cfg="${XDG_CONFIG_HOME:-$HOME/.config}/openviking"
+  [ -r "$_cfg/ovcli-pca.conf" ] && CONF_PCA="$_cfg/ovcli-pca.conf" && CONF_PCB="$_cfg/ovcli-pcb.conf"
+fi
+OV_BIN="${OV_BIN:-$(command -v ov 2>/dev/null || true)}"
+[ -x "${OV_BIN:-/nonexistent}" ] || OV_BIN="$HOME/.ov-venv/bin/ov"
+[ -x "${OV_BIN:-/nonexistent}" ] || OV_BIN="/usr/local/bin/ov"
+# CLI refuses to run without a display language; env beats per-user settings.
+export OPENVIKING_LANG="${OPENVIKING_LANG:-en}"
 
 healthy() {
     curl -fsS --connect-timeout 0.5 --max-time 2 "$1/health" >/dev/null 2>&1

@@ -1,5 +1,7 @@
 # Give this workstation SSH + root access to PC-A / PC-B
 
+**Status: DONE (2026-11-29)** — solved without passwords: pubkey pushed to both PCs by jumping through dev PC `.161` (which already had key access). Aliases: `ssh pc-a`, `ssh pc-b`, `ssh dev-pc` (see `~/.ssh/config`).
+
 **Goal:** `vincent@KuroLIV` (this laptop) can run `ssh wa@PC-A` and `ssh vincent@PC-B` with key auth and `sudo -n` (no password).
 
 ## 0. Status

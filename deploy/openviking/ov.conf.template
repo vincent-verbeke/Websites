@@ -13,8 +13,8 @@
     "dense": {
       "provider": "openai",
       "model": "${OV_EMBEDDING_MODEL}",
-      "api_base": "${OV_PROVIDER_API_BASE}",
-      "api_key": "${OV_PROVIDER_API_KEY}",
+      "api_base": "${OV_EMBEDDING_API_BASE}",
+      "api_key": "${OV_EMBEDDING_API_KEY}",
       "dimension": ${OV_EMBEDDING_DIMENSION},
       "input": "text"
     }
@@ -22,8 +22,8 @@
   "vlm": {
     "provider": "openai",
     "model": "${OV_VLM_MODEL}",
-    "api_base": "${OV_PROVIDER_API_BASE}",
-    "api_key": "${OV_PROVIDER_API_KEY}",
+    "api_base": "${OV_VLM_API_BASE}",
+    "api_key": "${OV_VLM_API_KEY}",
     "temperature": 0,
     "max_retries": 3,
     "thinking": false

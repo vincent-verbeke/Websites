@@ -1,0 +1,9 @@
+[Unit]
+Description=OpenViking OpenAI budget canary (WhatsApp alert on exhaustion)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/wa/needle3/ov_budget_check.py
+Environment=PYTHONPATH=/home/wa/needle3
+Environment=N3_CONFIG=/home/wa/needle3/needle3.json
