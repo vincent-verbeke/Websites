@@ -23,8 +23,10 @@
    - `viking://user/needle/memories/preferences/`, `viking://user/needle/memories/events/`
    - `viking://resources/projects/`, `viking://resources/skills/`
 2. **User data key required:** root key = admin only (`ROOT API keys cannot access tenant-scoped data`).
-   Minted `default/needle` user key via `ov admin register-user` + `regenerate-key --sudo`,
-   written to `api_key` in all four `ovcli-*.conf` (root key kept for `--sudo` ops).
+   Minted `default/needle` user keys — **one per node** (PC-A and PC-B are independent databases):
+   `ovcli-pca.conf` carries the PC-A key, `ovcli-pcb.conf` the PC-B key (both via
+   `ov admin register-user` + `regenerate-key --sudo`), propagated to all 4 hosts.
+   Root key kept for `--sudo` admin ops. (Failover test caught the first, single-key attempt: `UNAUTHENTICATED`.)
 3. **`OPENVIKING_LANG=en`** required or the `ov` CLI refuses to run (baked into `ov-ha`).
 4. **Sync:** runs as `openviking@PC-A → openviking@PC-B` (vincent couldn't write the workspace;
    `openviking` shell set to `/bin/bash`, key-only auth). Health-gated + `flock`, 60 s timer.
@@ -72,7 +74,8 @@
 ### Step 5 — `ov-ha` failover wrapper
 - [x] `/usr/local/bin/ov-ha` on both PCs (0.5 s connect-timeout health check, stderr warning, `exec ov "$@"`),
       `~/.local/bin/ov-ha` on laptop + `.161` (config-path + binary fallbacks)
-- [x] Failover test: `verify.sh` (stop PC-A → `ov-ha` runs on PC-B → restart PC-A) — see report in session
+- [x] Failover test: `verify.sh` **PASSED 2026-11-29 10:33Z** — PC-A stop → `ov-ha: WARNING ... failing over to PC-B` →
+      `ov ls viking://` served full data from PC-B → PC-A restarted → `VERIFY_COMPLETE` (exit 0)
 
 ### Step 6 — Wire into Needle / JCODE / Antigravity
 - [x] Dirs initialized (namespace-mapped, see delta 1) + smoke write:
