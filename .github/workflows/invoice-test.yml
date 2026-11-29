@@ -1,0 +1,33 @@
+name: Invoice Watch First Test (F2/F4)
+
+# Manual-only test harness for the invoice watch endpoints (docs/features/
+# invoice-watch-daily.md steps 2+3). Uses the real API_SECRET_KEY from repo
+# secrets WITHOUT ever echoing it (curl runs inside the runner; only the HTTP
+# status + response bodies are logged - responses never contain the key).
+# Pushing this file does NOT trigger the ECS deploy (deploy paths are
+# Kubotics-Backend/** only).
+on:
+  workflow_dispatch:
+
+jobs:
+  invoice-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: GET /invoices/status (wiring check)
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+        run: |
+          echo "== GET https://api.kubotics.ch/api/v1/invoices/status =="
+          curl -sS -w "\nHTTP_CODE=%{http_code}\n" --max-time 60 \
+            -H "Authorization: Bearer ${API_SECRET_KEY}" \
+            https://api.kubotics.ch/api/v1/invoices/status
+
+      - name: POST /invoices/run?dry_run=true (read-only first test)
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+        run: |
+          echo "== POST https://api.kubotics.ch/api/v1/invoices/run?dry_run=true =="
+          curl -sS -w "\nHTTP_CODE=%{http_code}\n" --max-time 300 \
+            -X POST -H "Authorization: Bearer ${API_SECRET_KEY}" \
+            "https://api.kubotics.ch/api/v1/invoices/run?dry_run=true"
