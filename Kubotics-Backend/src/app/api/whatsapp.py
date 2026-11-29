@@ -43,7 +43,39 @@ router = APIRouter(tags=["WhatsApp Webhook"])
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "kubotics_wa_verify_token_2026")
 
 from pydantic import BaseModel, Field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from sqlalchemy import func, select
+
+# Utility template used when the 24 h customer-service window is closed:
+# free-form would be accepted by Meta (200 + wamid) then fail async with
+# 131047 "Re-engagement message" (proven 2026-11-29, see feature doc).
+REENGAGE_TEMPLATE = os.getenv("WHATSAPP_REENGAGE_TEMPLATE", "reengage_automation_notice")
+SERVICE_WINDOW = timedelta(hours=24)
+
+
+async def _operator_window_stale(db: AsyncSession, recipient: str) -> bool:
+    """True when the operator has messaged in (kind='in') more than 24 h ago
+    — i.e. free-form sends would hit 131047 and must use a template instead.
+    Fail-OPEN (assume window open) on any DB error: free-form keeps working.
+    """
+    operators = _needle_operator_senders()
+    if not operators:
+        return False
+    try:
+        row = (await db.execute(
+            select(func.max(NeedleInbox.ts)).where(
+                NeedleInbox.kind == "in",
+                NeedleInbox.sender.in_(operators),
+            )
+        )).scalar_one_or_none()
+    except Exception:  # noqa: BLE001 -- never block a send on the window probe
+        logger.exception("[WhatsApp] window probe failed; assuming window OPEN")
+        return False
+    if row is None:
+        return True
+    if row.tzinfo is None:
+        row = row.replace(tzinfo=UTC)
+    return datetime.now(UTC) - row > SERVICE_WINDOW
 
 # Global tracker for send health
 _last_send_status: dict[str, Any] = {
@@ -79,6 +111,10 @@ class SendMessagePayload(BaseModel):
     session: str | None = None
     to: str | None = None
     text: str = Field(min_length=1)
+    template: str | None = Field(
+        default=None,
+        description="Force an approved template name instead of free-form text",
+    )
 
 
 @router.post("/send")
@@ -86,6 +122,7 @@ class SendMessagePayload(BaseModel):
 async def send_whatsapp_message(
     payload: SendMessagePayload,
     _auth: None = Depends(_require_send_token),
+    db: Annotated[AsyncSession, Depends(get_db)] = None,
 ):
     """
     Outbound send endpoint replacing PC-A wa_core.py (port 8444).
@@ -106,12 +143,41 @@ async def send_whatsapp_message(
                 detail="Recipient phone number ('to') is required and no default operator sender is configured."
             )
 
-    success, wamid, raw = await whatsapp_service.send_text_message(recipient, payload.text)
+    # --- free-form vs approved template (service window, 131047 guard) ---
+    template_name = payload.template
+    if template_name is None and not payload.to and db is not None:
+        # Default operator lane: free-form only deliverable within 24 h of the
+        # operator's last inbound; outside it Meta accepts (200+wamid) then
+        # fails async 131047. Switch to the utility template when stale.
+        if await _operator_window_stale(db, recipient):
+            template_name = REENGAGE_TEMPLATE
+            logger.warning(
+                "[WhatsApp] service window STALE for operator -> template '%s'",
+                REENGAGE_TEMPLATE)
+
+    if template_name:
+        success, wamid, raw = await whatsapp_service.send_template_message(
+            recipient, template_name)
+        if not success and payload.template is None:
+            # Auto-picked template missing/unapproved (e.g. pushed before the
+            # template was created): degrade to today's free-form behaviour
+            # instead of 502ing every lane. Explicit caller templates stay
+            # strict — the caller asked for guaranteed delivery semantics.
+            logger.warning(
+                "[WhatsApp] auto template '%s' rejected -> free-form fallback (%s)",
+                template_name, str(raw)[:200])
+            template_name = None
+            success, wamid, raw = await whatsapp_service.send_text_message(
+                recipient, payload.text)
+    else:
+        success, wamid, raw = await whatsapp_service.send_text_message(
+            recipient, payload.text)
 
     now = datetime.now(UTC).isoformat()
     _last_send_status["last_send_at"] = now
     _last_send_status["last_recipient"] = recipient[-4:].rjust(len(recipient), "*")  # masked
     _last_send_status["last_success"] = success
+    _last_send_status["last_mode"] = f"template:{template_name}" if template_name else "free-form"
 
     if not success:
         _last_send_status["last_error"] = str(raw)
@@ -121,7 +187,8 @@ async def send_whatsapp_message(
         )
 
     _last_send_status["last_error"] = None
-    return {"ok": True, "wamid": wamid, "to": recipient, "sent_at": now}
+    return {"ok": True, "wamid": wamid, "to": recipient, "sent_at": now,
+            "mode": (f"template:{template_name}" if template_name else "free-form")}
 
 
 @router.get("/send/health")

@@ -135,6 +135,59 @@ class WhatsAppService:
 
         return True, first_wamid, data
 
+    async def send_template_message(
+        self,
+        recipient_phone: str,
+        template_name: str,
+        language: str = "en",
+        body_params: Optional[list[str]] = None,
+    ) -> tuple[bool, str | None, dict | None]:
+        """Send an APPROVED message template — deliverable outside the 24 h
+        customer-service window (free-form there fails async with 131047,
+        see _log_status_updates). 2026-11-29.
+        Returns (success, wamid, raw) like send_text_message.
+        """
+        if not self.is_configured:
+            logger.warning("[WhatsApp] Service not fully configured; template dispatch skipped.")
+            return False, None, {"error": "service_not_configured"}
+
+        template: dict[str, Any] = {
+            "name": template_name,
+            "language": {"code": language},
+        }
+        if body_params:
+            template["components"] = [
+                {"type": "BODY",
+                 "parameters": [{"type": "text", "text": p} for p in body_params]}
+            ]
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": recipient_phone,
+            "type": "template",
+            "template": template,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json",
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{self.base_url}/{self.phone_number_id}/messages",
+                headers=headers,
+                json=payload,
+            )
+            data = (resp.json()
+                    if resp.headers.get("content-type", "")
+                    .startswith("application/json") else {})
+            if resp.status_code not in (200, 201):
+                logger.error(f"[WhatsApp] Template send error ({resp.status_code}): {resp.text}")
+                return False, None, data
+            wamid = ((data.get("messages") or [{}])[0].get("id") or None)
+            logger.info(
+                f"[WhatsApp] Template '{template_name}' ({language}) sent to {recipient_phone}")
+            return True, wamid, data
+
     async def send_audio_message(self, recipient_phone: str, audio_bytes: bytes, filename: str = "voice_note.mp3") -> bool:
         """Upload audio and send as a WhatsApp voice/audio message."""
         if not self.is_configured:
