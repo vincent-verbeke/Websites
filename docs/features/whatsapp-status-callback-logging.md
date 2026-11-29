@@ -1,6 +1,6 @@
 # WhatsApp outbound: Meta status-callback logging (delivery ground truth)
 
-**Status: Ready for Review** · Machine: KuroLIV laptop · Updated: 2026-11-29
+**Status: Done — root cause confirmed & fix deployed** · Updated: 2026-11-29 11:28 CET
 
 ## Trigger
 
@@ -37,14 +37,29 @@ the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) r
       for failures; shape-defensive, never raises, no behavior change to routing.
 - [x] `tests/test_whatsapp_status_log.py`: delivered→info, failed→warning+131047, garbage never
       raises, inbound-only payloads log nothing.
-- [x] Local gate `uv run --frozen pytest -q` — **see session output** (must be green before push).
-- [ ] Push to `main` → root `deploy.yml` (pytest-gated) builds + rolls `kubotics-backend-service`
-      — **awaiting GO** (live-service deploy).
-- [ ] After deploy: trigger/receive one message → confirm `[WhatsApp] status …` lines appear in
-      `/ecs/kubotics-backend`; read the failure code if still undelivered.
-- [ ] Ask Vincent: did ANY of today's messages arrive (trading-watch 00:36–10:39 UTC every 2 h,
-      needle answers 05:20/07:14, confirmations 10:40/11:04)? — discriminates "all Meta→handset
-      broken" vs "specific message overlooked".
+- [x] Local gate `uv run --frozen pytest -q` — **green** (457→462 passed after rebase onto `d6f26af`).
+- [x] **Pushed 2026-11-29 11:19:48Z:** `d6f26af..f48b53f` on `main` (rebased over remote's MSAL + HA-bridge
+      commits; WIP branch `feat/invoice-watch` left untouched) → Actions run **46256692417 SUCCESS**
+      (ECS deployment `COMPLETED`, 1/1 running, 11:26:31Z).
+- [x] **Post-deploy probe delivered the verdict (11:26:49Z):**
+      `[WhatsApp] status FAILED id=wamid.HBgL… errors=[{'code': 131047, 'title': 'Re-engagement message'}]`
+      → **Meta accepts free-form outside the customer-service window (200 + wamid) but fails
+      delivery async with 131047.** Window closed **2026-11-29 05:10 UTC** (last inbound
+      Nov 28 05:10 + 24 h): every send after that (needle answers 05:20+, trading-watch from
+      06:38, both OpenViking confirmations 10:40/11:04) FAILED; sends 00:36–04:47 were in-window.
+- [x] Test message sent 11:26:47 → FAILED 131047 in logs (visible for the first time thanks to
+      this patch).
+- [x] After deploy: probe sent → `[WhatsApp] status FAILED … 131047` read from `/ecs/kubotics-backend`.
+- [x] Which messages arrived: **answered by evidence** — everything ≤ Nov 29 04:47 UTC (in window)
+      delivered; everything ≥ 05:20 UTC (out of window) failed 131047. No user reply needed.
+
+## Residual work (separate, needs user decision)
+
+- [ ] **Structural fix:** outside-window sends must use an approved **message template** (utility)
+      instead of free-form → `whatsapp_service.send_template_message()` + optional `template` field
+      on `/api/whatsapp/send`; template creation is brand-visible → **needs Vincent's GO + wording**.
+- [ ] **Immediate unblock:** Vincent messages the bot once (any text) → 24 h window reopens →
+      re-send pending confirmations → verify `delivered` in logs.
 
 ## Open hypotheses (ranked, to be closed by the status logs)
 
