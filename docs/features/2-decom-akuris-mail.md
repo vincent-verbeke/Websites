@@ -1,7 +1,7 @@
 # #2: Migrate Website Contact Forms to `api.kubotics.ch` & Retire Akuris Stack
 
-- **Status:** In Progress
-- **Branch:** `feat/2-decom-akuris-mail`
+- **Status:** Done
+- **Branch:** `feat/2-decom-akuris-mail` (merged to `main`)
 - **Owner/Machine:** KuroLIV Laptop (Linux) + Dev PC `.161` (AWS CLI)
 - **Updated:** 2026-11-29
 
@@ -59,6 +59,6 @@ Across our portfolio websites, contact forms still target `https://api.akuris.ch
 - [x] Implement `POST /api/v1/public/contact-email` (+ `/mail/send-email` alias), token + recipient allowlist + rate limit, lead notification, CORS, and pytest suite in `Kubotics-Backend`
 - [x] Update `Kubotics`, `kuroliv-angular` (incl. `/aitrading` retirement), `2thecloud-angular`, `sailingflorentine-angular`, and `angerik-angular` + add root CI workflow `.github/workflows/deploy-websites.yml`
 - [x] Verify local `uv run --frozen pytest -q` and `npm run build` across all 5 Angular apps
-- [ ] Merge PR to `main`, verify ECS backend deploy & S3/CloudFront deployments (incl. CloudFront SPA error routing)
-- [ ] Decommission `akuris-cluster` ECS services, `lb-akuris-cluster` ALB, and disable `api.akuris.ch` & `app.akuris.ch` CloudFront distributions
-- [ ] Update `CLOUD_EDGE_TOPOLOGY.md`, log outcome to `ov-ha`, and notify Vincent via WhatsApp/Needle
+- [x] Merge PR to `main`, verify ECS backend deploy & S3/CloudFront deployments (incl. CloudFront SPA error routing)
+- [x] Decommission `akuris-cluster` ECS services, `lb-akuris-cluster` ALB, and disable `api.akuris.ch` & `app.akuris.ch` CloudFront distributions
+- [x] Update `CLOUD_EDGE_TOPOLOGY.md`, log outcome to `ov-ha`, and notify Vincent via WhatsApp/Needle

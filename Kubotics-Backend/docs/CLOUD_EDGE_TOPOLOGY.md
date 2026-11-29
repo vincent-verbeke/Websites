@@ -1,8 +1,7 @@
 # Cloud & Edge Topology — authoritative map for agents
 
-Last verified: **2026-11-28 ~07:45 CET** by live inspection (AWS CLI, RDS,
-Binance read-only API, both edge PCs); **2026-11-29** OpenViking HA stack
-verified live (health, failover, sync, agent wiring — see `OPENVIKING_HA.md`).
+Last verified: **2026-11-29 ~21:30 CET** by live inspection (AWS CLI, ECS,
+ALB, CloudFront, S3, OpenViking HA stack — see `OPENVIKING_HA.md`).
 States recorded here are a snapshot:
 **always re-verify live state before acting** — services get scaled, stopped
 and redeployed (this document exists because one of them sat at zero for
@@ -26,9 +25,8 @@ and redeployed (this document exists because one of them sat at zero for
 
 | Cluster | Service | What |
 |---|---|---|
-| `kubotics-cluster` | `kubotics-backend-service` | The platform backend (target of every push to `main`) |
-| `akuris-cluster` | `ai-trading-service` | **REMOVED 2026-11-28** (Vincent: “disabled and removed permanently”). Old Binance bot (task def `ai-trading-task`, image ECR `ai-trading-service:latest`, logs group `/ecs/ai-trading` kept for history) |
-| `akuris-cluster` | whatsapp/mail/auth/api/… `*-task-service-*` | Legacy Akuris platform microservices (not Kubotics) |
+| `kubotics-cluster` | `kubotics-backend-service` | **Sole active ECS cluster & service** (`api.kubotics.ch`, ALB `kubotics-backend`; target of every push to `main`) |
+| `akuris-cluster` | *(all services + cluster + `lb-akuris-cluster`)* | **RETIRED & DELETED 2026-11-29** (`ai-trading-service` removed 2026-11-28; remaining 8 microservices `mail`/`auth`/`api`/`whatsapp`/`ai`/`messenger`/`docs`/`translation`, `lb-akuris-cluster` ALB, 9 target groups, and `akuris-cluster` deleted 2026-11-29; CloudFront `api.akuris.ch` `E2450EW9EZH71D` & `app.akuris.ch` `E1U8DHS9AZ10TA` disabled). RDS cluster `app-akuris.cluster-cdksucuwyw2t…` remains active for `kubotics` + `akuris` DBs. |
 
 Status check for the surviving services (pattern still valid):
 
@@ -78,7 +76,10 @@ Responsibilities (all cloud, no dev-PC dependency by design):
   long-polls `/api/v1/ha/edge/poll` for instant dashboard actions; Entra ID
   JWT gated for all tenant users, zero inbound ports).
 - Mail agent (`docs/MAIL_AGENT_REPLY_TRUTH.md`), lead followups, M365 email
-  sending, lead/CRM APIs, conversion goals (KUB-G).
+  sending, token-gated portfolio website contact forms
+  (`POST /api/v1/public/contact-email` + `X-Form-Token` + recipient allowlist),
+  lead/CRM APIs (`POST /api/v1/leads` + M365 lead notification), conversion
+  goals (KUB-G).
 
 Ops gotchas:
 
