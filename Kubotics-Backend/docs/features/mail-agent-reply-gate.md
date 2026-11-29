@@ -65,9 +65,10 @@ Config: `MAIL_AGENT_EXCLUDE_SENDERS` (exact address or `@domain`) and
 | 4 | `support@sonetel.com` | sender | 5 | ⚠️ **decide**: blocks genuine human support replies too; alternative = rely on gate alone |
 | 5 | `info@ecopower.be` | sender | 1 | KEEP or let gate decide (utility notification) |
 | 6 | `notifications@link.com` | sender | 0 (classifier caught it) | KEEP — Xiaomi MiMo receipts |
-| 7 | `get back into your account` | subject | covers Meta codes even from other domains | KEEP |
-| 8 | `undeliverable` | subject | NDN bounce replies | KEEP (also header-filtered) |
-| 9 | `receipt` | subject | receipts/statements | KEEP unless you want receipts acknowledged |
+| 7 | `vincent.verbeke@vantage.ch` | sender | 0 (2 send_failed + 4 ricardo items in the 19:00 summary) | Vincent 2026-11-29 evening: "Dismiss all and never reply to these senders" — never answer this test mailbox |
+| 8 | `get back into your account` | subject | covers Meta codes even from other domains | KEEP |
+| 9 | `undeliverable` | subject | NDN bounce replies | KEEP (also header-filtered) |
+| 10 | `receipt` | subject | receipts/statements | KEEP unless you want receipts acknowledged |
 
 Revalidation = edit the two settings (env or config defaults); nothing else.
 Excluded rows land in `ignored_spam` with `summary=exclude:sender:…` /
@@ -109,5 +110,8 @@ re-checks exclusions, Phase-B, daily cap and 24h cooldown.
 - [x] approve / dismiss endpoints + status fields (`gate_enabled`, `exclude_*`, `summary_time`)
 - [x] `.env.example` documented
 - [x] Tests: 510 passed (`uv run --frozen pytest -q`), incl. gate never/hold/outage/park, exclusion pre-network, summary latch, approve/dismiss
-- [ ] Vincent revalidates the exclusion seeds (table above) — esp. #4 Sonetel
+- [ ] Vincent revalidates the exclusion seeds (table above) — esp. #4 Sonetel;
+      2026-11-29 21:40 evening pass done for the 19:00 summary senders:
+      `info@ricardo.ch` confirmed KEEP, `vincent.verbeke@vantage.ch` added,
+      all 6 waiting items dismissed via API (→ `ignored_unknown`)
 - [ ] Deploy (push to main) + watch first cycles / confirm summary arrives 19:00

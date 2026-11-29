@@ -250,7 +250,8 @@ class Settings(BaseSettings):
     # substrings. Vincent revalidates the seeds — keep them minimal.
     MAIL_AGENT_EXCLUDE_SENDERS: str = (
         "@account.meta.com,@facebookmail.com,info@ricardo.ch,"
-        "support@sonetel.com,info@ecopower.be,notifications@link.com"
+        "support@sonetel.com,info@ecopower.be,notifications@link.com,"
+        "vincent.verbeke@vantage.ch"
     )
     MAIL_AGENT_EXCLUDE_SUBJECTS: str = (
         "get back into your account,undeliverable,receipt"
