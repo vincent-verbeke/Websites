@@ -1,7 +1,9 @@
 # Cloud & Edge Topology — authoritative map for agents
 
 Last verified: **2026-11-28 ~07:45 CET** by live inspection (AWS CLI, RDS,
-Binance read-only API, both edge PCs). States recorded here are a snapshot:
+Binance read-only API, both edge PCs); **2026-11-29** OpenViking HA stack
+verified live (health, failover, sync, agent wiring — see `OPENVIKING_HA.md`).
+States recorded here are a snapshot:
 **always re-verify live state before acting** — services get scaled, stopped
 and redeployed (this document exists because one of them sat at zero for
 16 days unnoticed).
@@ -163,6 +165,14 @@ needle3 deploys: copy changed files to `<workdir>/needle3/*.py` (`.bak`
 first) + `systemctl --user restart needle3`. **`config.py` must ship together
 with `daemon.py`** (missing flags ⇒ crash-loop). Test on the box:
 `cd <workdir> && python3 tests/test_retry.py`.
+
+**OpenViking HA context DB** (live since 2026-11-29; full runbook:
+`OPENVIKING_HA.md`): PC-A `:1933` primary, PC-B fallback; `ov-ha` wrapper on
+PC-A/PC-B (`/usr/local/bin`), dev PC `.161` + KuroLIV laptop
+(`~/.local/bin`); 60 s health-gated workspace sync PC-A→PC-B; WhatsApp budget
+canary on PC-A; agents pre-fetch via `ov-ha find` / post outcomes via
+`ov-ha write viking://user/needle/memories/events/…` (`AGENTS.md` §7 +
+needle3 dev-session preamble).
 
 ## 5. WhatsApp end-to-end + reliability contract
 

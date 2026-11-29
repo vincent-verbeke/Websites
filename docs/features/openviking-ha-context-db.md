@@ -1,6 +1,6 @@
 # OpenViking HA Context DB (PC-A primary / PC-B fallback)
 
-**Status: In Progress — deployed & verified, 1 external blocker** (2026-11-29)
+**Status: Done — verified live 2026-11-29 10:41 CET**
 
 ## Blockers
 
@@ -12,10 +12,9 @@
       **and** `~/.secrets/openviking-root.key` on KUROLIV-ROS `.161` (fingerprint `4baf8358841a`)
 - [x] Q4 pip — public PyPI (`openviking 0.5.6`)
 - [x] Q5 service user — dedicated system user `openviking` created on both PCs
-- [ ] **OPEN (user action):** OpenAI project `proj_rZwNWrfii5vBXTBQEfTdCutd` has **no model access**
-      (`/v1/models` = `[]`, all embedding calls → `403 model_not_found`).
-      Fix: platform.openai.com → project → **Settings → Model access → enable `text-embedding-3-small`**.
-      No config change needed afterwards; then re-run `openviking-server doctor` + `ov-ha reindex`.
+- [x] **OPEN (user action):** OpenAI project `proj_rZwNWrfii5vBXTBQEfTdCutd` had **no model access**
+      → **RESOLVED 2026-11-29 10:39Z** (user enabled it): doctor Embedding **PASS both nodes** (dim 1536),
+      `ov-ha find` returns ranked hits (0.726 + generated L1 overview), 3 items reindexed, no errors.
 
 ## As-run deltas vs. original spec (0.5.6 reality)
 
@@ -84,9 +83,10 @@
       (local repo + PC-A live copy, daemon restarted, dispatch re-verified) — repo commit: `feat(needle3): ...`
 - [x] JCODE/Antigravity: `## 7. OpenViking Context DB — ov-ha Protocol` added to `~/Coding/AGENTS.md`
       on laptop **and** `.161` (single copy each, verified)
-- [ ] Antigravity-specific rules dir not found (no `.antigravity/`); AGENTS.md §7 covers it if Antigravity reads AGENTS.md — **confirm with user**
-- [x] Budget alert wired (delta 6); [ ] live-fire test of WhatsApp path pending (needs exhausted budget or manual send test)
+- [x] Antigravity uses AGENTS.md too (user confirmed 2026-11-29) → §7 covers it, nothing extra needed
+- [x] Budget alert wired (delta 6); send path proven live (`ctl send` → WhatsApp delivered 10:40Z); canary probe OK
 - [x] Final verification report delivered in session (health both, failover output, file list below)
+- [x] Runbook: `Kubotics-Backend/docs/OPENVIKING_HA.md` + `CLOUD_EDGE_TOPOLOGY.md` §4 updated (both committed)
 
 ## Files modified / created
 
