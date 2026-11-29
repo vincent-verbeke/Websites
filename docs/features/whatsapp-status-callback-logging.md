@@ -64,10 +64,11 @@ the OpenViking confirmation (`needle3 ctl send` → `POST /api/whatsapp/send`) r
       payload field is strict). **Graceful degradation:** if the auto-template is rejected
       (created-after-deploy order), it logs a warning and retries free-form — never worse than
       before; explicit templates stay strict (502). Gate **470 passed**, pushed 11:43Z.
-- [ ] **Template still to be created on Meta — user pick:** (A) paste WABA id → I POST
-      `reengage_automation_notice` (UTILITY, en, verbatim wording), or (B) create in WhatsApp
-      Manager UI (name/category/language/body documented in session 11:42Z). Until then,
-      stale-window sends degrade to free-form (silent-131047 as before, now logged).
+- [x] **Template created — user did Option B (UI), in Meta review 12:44Z.** Name must be exactly
+      `reengage_automation_notice` (deployed env default; a mismatch would only log a warning and
+      degrade to free-form, never 502). Once APPROVED, the fallback activates with no code change.
+      Note: the earlier asset_id from the BM-home link was a Facebook Page, not the WABA —
+      API creation from available tokens stays exhausted; UI was the working path.
 - [ ] **Immediate unblock:** ~~reopens window~~ DONE 11:29 UTC — re-send **delivered** (see above).
 
 ## Open hypotheses (ranked, to be closed by the status logs)
