@@ -1,0 +1,6 @@
+{
+  "url": "http://<NODE_IP>:1933",
+  "root_api_key": "<SHARED_32_CHAR_SECRET>",
+  "timeout": 60,
+  "output": "table"
+}

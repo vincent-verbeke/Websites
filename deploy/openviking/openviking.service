@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenViking context database server (HA primary/fallback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openviking
+Group=openviking
+Environment="OPENVIKING_CONFIG_FILE=/etc/openviking/ov.conf"
+# Provider credentials referenced as ${...} inside ov.conf
+EnvironmentFile=-/etc/openviking/env
+ExecStart=/opt/openviking/venv/bin/openviking-server
+Restart=always
+RestartSec=3
+# Workspace must stay writable by the service user
+ReadWritePaths=/var/lib/openviking/workspace
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

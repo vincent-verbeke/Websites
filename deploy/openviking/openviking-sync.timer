@@ -1,0 +1,11 @@
+[Unit]
+Description=Run OpenViking workspace sync every 60s
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

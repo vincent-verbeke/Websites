@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# ov-ha: non-MCP Active/Fallback wrapper around the `ov` CLI.
+# PC-A primary, PC-B fallback. Health check: 0.5s connect timeout.
+set -u
+
+PCA_URL="http://<PC_A_IP>:1933"
+PCB_URL="http://<PC_B_IP>:1933"
+CONF_PCA="/etc/openviking/ovcli-pca.conf"
+CONF_PCB="/etc/openviking/ovcli-pcb.conf"
+OV_BIN="${OV_BIN:-/usr/local/bin/ov}"
+
+healthy() {
+    curl -fsS --connect-timeout 0.5 --max-time 2 "$1/health" >/dev/null 2>&1
+}
+
+if healthy "$PCA_URL"; then
+    export OPENVIKING_CLI_CONFIG_FILE="$CONF_PCA"
+else
+    echo "ov-ha: WARNING PC-A ($PCA_URL) unhealthy/unreachable, failing over to PC-B" >&2
+    export OPENVIKING_CLI_CONFIG_FILE="$CONF_PCB"
+    if ! healthy "$PCB_URL"; then
+        echo "ov-ha: WARNING PC-B ($PCB_URL) also unhealthy/unreachable" >&2
+    fi
+fi
+
+exec "$OV_BIN" "$@"

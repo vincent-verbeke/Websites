@@ -1,0 +1,34 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 1933,
+    "auth_mode": "api_key",
+    "root_api_key": "${OPENVIKING_ROOT_API_KEY}",
+    "cors_origins": ["*"]
+  },
+  "storage": {
+    "workspace": "/var/lib/openviking/workspace"
+  },
+  "embedding": {
+    "dense": {
+      "provider": "openai",
+      "model": "${OV_EMBEDDING_MODEL}",
+      "api_base": "${OV_PROVIDER_API_BASE}",
+      "api_key": "${OV_PROVIDER_API_KEY}",
+      "dimension": ${OV_EMBEDDING_DIMENSION},
+      "input": "text"
+    }
+  },
+  "vlm": {
+    "provider": "openai",
+    "model": "${OV_VLM_MODEL}",
+    "api_base": "${OV_PROVIDER_API_BASE}",
+    "api_key": "${OV_PROVIDER_API_KEY}",
+    "temperature": 0,
+    "max_retries": 3,
+    "thinking": false
+  },
+  "log": {
+    "level": "INFO"
+  }
+}

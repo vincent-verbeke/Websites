@@ -1,0 +1,11 @@
+[Unit]
+Description=One-way OpenViking workspace sync PC-A -> PC-B (health-gated)
+After=network-online.target openviking.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=openviking
+# Only push state when local (PC-A) OpenViking is healthy,
+# so an empty/corrupt PC-A never overwrites PC-B.
+ExecStart=/usr/local/lib/openviking/ov-sync.sh
