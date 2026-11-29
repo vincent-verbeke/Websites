@@ -62,7 +62,9 @@ export class Contact implements OnInit {
     const emailData: EmailData = {
       to: ['info@angerik.ch', 'info@angerik.be'],
       subject: `Contact Form: ${this.subject()} (${this.name()})`,
-      body_text: `Name: ${this.name()}\nEmail: ${this.email()}\nPhone: ${this.phone()}${consultationContext}\n\nMessage:\n${this.message()}`
+      body_text: `Name: ${this.name()}\nEmail: ${this.email()}\nPhone: ${this.phone()}${consultationContext}\n\nMessage:\n${this.message()}`,
+      reply_to: this.email().trim() || undefined,
+      website: 'angerik.ch'
     };
 
     this.emailService.sendEmail(emailData).subscribe({

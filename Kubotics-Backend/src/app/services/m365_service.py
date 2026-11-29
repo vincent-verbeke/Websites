@@ -226,23 +226,43 @@ class M365GraphService:
         body_html: str,
     ) -> bool:
         """Send an email from the organizer's mailbox."""
+        return await self.send_email(
+            to_recipients=[recipient_email],
+            subject=subject,
+            body_html=body_html,
+        )
+
+    async def send_email(
+        self,
+        to_recipients: List[str],
+        subject: str,
+        body_html: str,
+        reply_to: Optional[str] = None,
+    ) -> bool:
+        """Send an email from the organizer's mailbox to one or more recipients."""
+        if not to_recipients:
+            return False
         user_id = await self.get_organizer_user_id()
         token = self.get_access_token()
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         }
-        payload = {
-            "message": {
-                "subject": subject,
-                "body": {
-                    "contentType": "HTML",
-                    "content": body_html,
-                },
-                "toRecipients": [
-                    {"emailAddress": {"address": recipient_email}}
-                ],
+        message: Dict[str, Any] = {
+            "subject": subject,
+            "body": {
+                "contentType": "HTML",
+                "content": body_html,
             },
+            "toRecipients": [
+                {"emailAddress": {"address": addr}} for addr in to_recipients
+            ],
+        }
+        if reply_to and "@" in reply_to:
+            message["replyTo"] = [{"emailAddress": {"address": reply_to.strip()}}]
+
+        payload = {
+            "message": message,
             "saveToSentItems": True,
         }
 

@@ -2,9 +2,8 @@ import { Component, signal, inject, model } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { I18nService } from '../../core/services/i18n';
-import { EmailService, EmailData } from '../../core/services/email.service';
+import { KuboticsApiService } from '../../core/services/kubotics-api.service';
 import { ChannelLinkService, LeadTopic } from '../../core/services/channel-link.service';
-import { AnalyticsService } from '../../core/services/analytics.service';
 
 @Component({
   selector: 'app-contact-section',
@@ -491,8 +490,7 @@ import { AnalyticsService } from '../../core/services/analytics.service';
 export class ContactSectionComponent {
   i18n = inject(I18nService);
   channelLinks = inject(ChannelLinkService);
-  private emailService = inject(EmailService);
-  private analytics = inject(AnalyticsService);
+  private api = inject(KuboticsApiService);
 
   selectedTopic = signal<LeadTopic>('general');
   name = model('');
@@ -508,37 +506,26 @@ export class ContactSectionComponent {
     if (this.isSubmitting()) return;
     this.isSubmitting.set(true);
 
-    const emailData: EmailData = {
-      to: ['vincent.verbeke@kuroliv.ch'],
-      subject: `Kubotics Contact: ${this.subject()} (${this.name()})`,
-      body_text: `Name: ${this.name()}\nEmail: ${this.email()}\nDate: ${this.preferredDate() || 'N/A'}\nUse Case: ${this.businessUseCase()}\n\nMessage:\n${this.message()}`
-    };
+    const trimmedName = this.name().trim();
+    const spaceIdx = trimmedName.indexOf(' ');
+    const firstName = spaceIdx > 0 ? trimmedName.slice(0, spaceIdx) : (trimmedName || undefined);
+    const lastName = spaceIdx > 0 ? trimmedName.slice(spaceIdx + 1).trim() : undefined;
 
-    this.emailService.sendEmail(emailData).subscribe({
+    const descriptionParts = [
+      this.subject() ? `Subject: ${this.subject()}` : '',
+      this.preferredDate() ? `Preferred Date: ${this.preferredDate()}` : '',
+      this.businessUseCase() ? `Use Case: ${this.businessUseCase()}` : '',
+      this.message() ? `Message:\n${this.message()}` : ''
+    ].filter(Boolean);
+
+    this.api.submitLead({
+      first_name: firstName,
+      last_name: lastName,
+      email: this.email().trim(),
+      primary_interest: this.businessUseCase() || this.subject() || 'Kubotics Contact Form',
+      project_description: descriptionParts.join('\n')
+    }).subscribe({
       next: () => {
-        this.analytics.track('generate_lead', {
-          event_category: 'Lead Generation',
-          value: 1.0,
-          currency: 'CHF'
-        });
-        // Trigger GA4 conversion event
-        if ((window as any).gtag) {
-          (window as any).gtag('event', 'qualify_lead', {
-            'value': 1.0,
-            'currency': 'CHF',
-            'event_callback': () => console.log('GA4 qualify_lead tracked')
-          });
-          (window as any).gtag('event', 'ads_conversion_SUBMIT_LEAD_FORM_1', {
-            'value': 1.0,
-            'currency': 'CHF'
-          });
-        }
-        // Google Ads "Submit lead form" conversion (event snippet, e-mail
-        // 2026-11-20 18:45) — fires once per successful submission.
-        this.analytics.trackAdsConversion();
-        // Meta pixel "Lead" standard event (Meta conversion target).
-        this.analytics.trackMetaEvent('Lead');
-        
         this.resetForm();
         this.isSubmitting.set(false);
         this.isSubmitted.set(true);
