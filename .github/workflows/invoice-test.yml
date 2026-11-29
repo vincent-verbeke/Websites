@@ -12,6 +12,9 @@ on:
 jobs:
   invoice-test:
     runs-on: ubuntu-latest
+    # Same environment as deploy.yml — API_SECRET_KEY (and friends) are
+    # Kubotics-Prod environment secrets, not repo-level ones.
+    environment: Kubotics Prod
     timeout-minutes: 10
     steps:
       - name: GET /invoices/status (wiring check)
