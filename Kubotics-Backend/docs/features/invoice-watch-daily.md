@@ -1,6 +1,6 @@
 # Invoice Watch (F2) + Payment Summary (F4)
 
-**Status: In Progress | Branch: feat/invoice-watch | Machine: Ubuntu ARM64 laptop | Updated: 2026-11-29**
+**Status: Ready for Review (deployed + live-verified 2026-11-29; flag flip pending Vincent's GO) | Branch: feat/invoice-watch (merged PR #1) | Machine: Ubuntu ARM64 laptop | Updated: 2026-11-29**
 
 ## Overview
 
@@ -115,10 +115,40 @@ flip the two `*_ENABLED` flags back to `false` (or unset) and redeploy;
 - [x] `tests/test_invoice_watch.py` — candidate matrix, quarter folders,
       dry-run (no PUT), apply+idempotency, payment send/hold, API auth/secrets
 - [x] Full suite green: 477 passed (baseline 458 + 19 new), ruff clean on
-      all changed files
-- [ ] Live `POST /run?dry_run=true` against the real mailbox (after deploy)
-- [ ] `Files.ReadWrite.All` admin consent granted (user action in Entra)
+      all changed files (re-verified after the walk fix: **489 passed**)
+- [x] Live `POST /run?dry_run=true` against the real mailbox (after deploy)
+- [x] `Files.ReadWrite.All` admin consent granted (user action in Entra)
 - [ ] First real filing verified in the OneDrive store
 - [ ] `INVOICE_WATCH_ENABLED=true` + `INVOICE_WATCH_DRY_RUN=false` flipped
       via GitHub secrets/env
 - [ ] F4 credentials set + first conditional payment email observed
+
+## Live verification (2026-11-29)
+
+Verified via the manual `invoice-test.yml` workflow (`workflow_dispatch`, runs
+with the `Kubotics Prod` environment secrets, never echoes them):
+
+- `GET /invoices/status` -> **200** with correct config: `enabled=false`,
+  `dry_run=true`, `payment_summary_enabled=false`, `upn=vincent.verbeke@kuroliv.ch`,
+  `run_at=07:15`, `timezone=Europe/Zurich`, `lookback_h=48`, `last_run=null`.
+- First `POST /run?dry_run=true` -> **403** with the permission hint. Root cause
+  found by a raw Graph probe using the backend's own cert:
+  token roles include `Files.ReadWrite.All`, `/drive/root` = 200,
+  `/root:/<store>:/children` = 200, but **empty-q drive search
+  (`search(q='')`) = 403 accessDenied tenant-side** — the permission message was
+  misleading.
+- Fix (`store_index`): the one-shot search was replaced by a read-only
+  **children-walk** (store root -> quarter -> month -> InBexio/, follows
+  `@odata.nextLink`, ~200 GETs, folder-id recursion; 403 anywhere still maps to
+  the `Files.ReadWrite.All` hint). Backend tests updated to serve `/children`.
+- Re-deployed, then re-dispatched: `POST /run?dry_run=true` -> **200**:
+  `{"would_file":[],"filed":[],"skipped_existing":[],"skipped_filtered":[],
+  "errors":[],"dry_run":true,"since":"...T-48h"}` — empty because no invoice
+  mail arrived since 2026-11-27 (F1 had already filed everything), `errors=[]`
+  proves mailbox scan + full store walk + payment-summary gate all succeeded.
+- Evidence: backend suite **489 passed**, ruff clean on changed files;
+  deploy run for `44e8634` succeeded; test runs on
+  `vincent-verbeke/Websites` (workflow "Invoice Watch First Test (F2/F4)").
+- Next (needs Vincent): flip `INVOICE_WATCH_ENABLED=true` (stays dry-run first),
+  then observe first `would_file` when new invoice mail arrives, then
+  `INVOICE_WATCH_DRY_RUN=false` for real filing.
