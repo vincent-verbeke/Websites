@@ -1,9 +1,10 @@
 # #2: Migrate Website Contact Forms to `api.kubotics.ch` & Retire Akuris Stack
 
-- **Status:** Done
+- **Status:** Done (Live-validated by Vincent 2026-11-30)
 - **Branch:** `feat/2-decom-akuris-mail` (merged to `main`)
 - **Owner/Machine:** KuroLIV Laptop (Linux) + Dev PC `.161` (AWS CLI)
-- **Updated:** 2026-11-29
+- **Updated:** 2026-11-30
+- **Runbook:** `Kubotics-Backend/docs/WEBSITE_CONTACT_FORMS_AND_HOSTING.md`
 
 ## Design & Technical Spec (Full Reasoning)
 
