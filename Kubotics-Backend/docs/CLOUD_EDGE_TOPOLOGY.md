@@ -77,9 +77,9 @@ Responsibilities (all cloud, no dev-PC dependency by design):
   JWT gated for all tenant users, zero inbound ports).
 - Mail agent (`docs/MAIL_AGENT_REPLY_TRUTH.md`), lead followups, M365 email
   sending, token-gated portfolio website contact forms
-  (`POST /api/v1/public/contact-email` + `X-Form-Token` + recipient allowlist),
-  lead/CRM APIs (`POST /api/v1/leads` + M365 lead notification), conversion
-  goals (KUB-G).
+  (`POST /api/v1/public/contact-email` + `X-Form-Token` + recipient allowlist —
+  see `docs/WEBSITE_CONTACT_FORMS_AND_HOSTING.md`), lead/CRM APIs
+  (`POST /api/v1/leads` + M365 lead notification), conversion goals (KUB-G).
 
 Ops gotchas:
 
