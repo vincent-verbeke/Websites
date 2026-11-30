@@ -19,6 +19,12 @@ Guards (never over the target, never cross the book, C3 = deterministic):
     probed 2026-11-11, so the fallback is a real everyday case);
   * the limit is capped AT the ask: a buy limit at/above the first order
     would cross the book and fill there — never intended;
+  * the limit is capped at +MAX_ABOVE over the freshest market reference
+    (the lower of the gate last and the snapshot last) — Vincent 2026-11-30
+    "IBKR limit order is 3% higher than market value … ensure that we don't
+    make such exaggerated orders": before this the ONLY ceiling was the ask,
+    so a wide/mis-printed book or a snapshot inside the 5% listing
+    tolerance could price a BUY 3-5% over the market price he reviews;
   * SNAP_TOL (5%): a snapshot `last` further than that off the trusted gate
     last is a different listing/currency (one conid can trade on SIX/LSE/
     Xetra) -> the snapshot is ignored so it can never resize a CHF target.
@@ -32,6 +38,14 @@ from __future__ import annotations
 import math
 
 SNAP_TOL = 0.05        # |snap_last / gate_last - 1| above = another line
+
+# Vincent 2026-11-30 ("the limit order is 3% higher than market value —
+# don't make such exaggerated orders"): a BUY limit may sit at most +1% over
+# the freshest market reference we trust, where the reference is the LOWER
+# of the (live, Yahoo) gate last and the (IBKR) snapshot last — so the order
+# can never be over-priced against either number he compares with. The ask
+# stays the absolute ceiling on top of this (never cross the book).
+MAX_ABOVE = 0.01
 
 # IBKR minimum price variation ("tick") per conid, from IBKR's own review
 # rejection: VGSA/SMALL (912229874) instruction 4.2572 -> "price does not
@@ -90,6 +104,22 @@ def spread_limit(last, ask):
     return limit, f"50/50 last {last:g} / ask {ask:g}"
 
 
+def _capped(limit, ref, rule):
+    """Hard ceiling: never more than MAX_ABOVE over the market reference.
+
+    `ref` is the freshest price we validated for this instruction (the lower
+    of the gate last and the trusted snapshot last — see MAX_ABOVE). Only
+    ever LOWERS the limit (a BUY below market just rests), so it composes
+    with the ask cap and with snap_tick's floor-to-tick.
+    """
+    if not limit or limit <= 0 or not ref or ref <= 0:
+        return limit, rule
+    cap = round(ref * (1.0 + MAX_ABOVE), 4)
+    if limit > cap:
+        return cap, f"{rule} — capped +1% (market {ref:g})"
+    return limit, rule
+
+
 def trusted_last(gate_last, snap_last):
     """The snapshot last when it is clearly the same listing/currency as the
     trusted gate (Yahoo) last, else None."""
@@ -110,14 +140,18 @@ def limit_from(gate_last, snap, snap_note=""):
     if not gate:
         return 0.0, "no live last"
     if not isinstance(snap, dict) or not snap:
-        return round(gate, 4), (f"at last ({snap_note})" if snap_note
-                                else "at last (no snapshot)")
+        note = (f"at last ({snap_note})" if snap_note
+                else "at last (no snapshot)")
+        return _capped(round(gate, 4), gate, note)
     s_last, s_ask = snap_last_ask(snap)
     last = trusted_last(gate, s_last)                 # snapshot last wins
     if last is not None:
-        return spread_limit(last, s_ask)
+        lim, rule = spread_limit(last, s_ask)
+        return _capped(lim, min(gate, last), rule)   # never over EITHER price
     if s_ask and abs(s_ask / gate - 1.0) <= SNAP_TOL:
-        return spread_limit(gate, s_ask)          # ask verifiable -> use it
+        lim, rule = spread_limit(gate, s_ask)     # ask verifiable -> use it
+        return _capped(lim, gate, rule)
     if s_last:                                        # present, but off-market
-        return round(gate, 4), "at last (snapshot last off-market)"
-    return round(gate, 4), "at last (no last in snapshot)"
+        return _capped(round(gate, 4), gate,
+                       "at last (snapshot last off-market)")
+    return _capped(round(gate, 4), gate, "at last (no last in snapshot)")

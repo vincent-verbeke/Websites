@@ -456,7 +456,8 @@ def test_gate_stale_meta_when_one_ticker_fails(env):
 
 
 def test_qty_floors_on_limit_never_over_target(env):
-    # gate last 100, book ask 104 -> snapshot last within 5%: 50/50 -> 102
+    # gate last 100, book ask 104 -> midpoint 102 is over the +1% ceiling
+    # (Vincent 2026-11-30: no exaggerated orders) -> capped at 101
     state = base_state(VAGX={"status": "wait", "invested_chf": 0.0})
     seed(env, state)
     env.mcp.snaps["514454916"] = {"last": {"price": 100.0},
@@ -465,8 +466,8 @@ def test_qty_floors_on_limit_never_over_target(env):
 
     args = env.mcp.creates[0]
     limit, qty = args["limit_price"], args["quantity"]
-    assert limit == 102.0
-    assert qty == 8.4  # floor(857 / 102 * 100)/100 = 8.40
+    assert limit == 101.0
+    assert qty == 8.48  # floor(857 / 101 * 100)/100 = 8.48
     assert qty * limit <= 857.0 + 1e-9, "never over the remaining target"
 
 
@@ -523,6 +524,25 @@ def test_pending_instruction_dedupe(env):
     assert res["instructions"][0]["status"] == "skipped"
     assert "already pending" in res["instructions"][0]["detail"]
     assert any("instruction already pending" in n for n in res["notes"])
+
+
+def test_pending_instruction_drift_over_market_is_flagged(env):
+    """Vincent 2026-11-30: a resting instruction whose limit has moved more
+    than MAX_ABOVE (1%) over the market must be reported as RE-STAGE — and
+    still never touched (create-only staging, nothing submitted)."""
+    state = base_state(VAGX={"status": "wait", "invested_chf": 0.0})
+    seed(env, state)
+    env.mcp.instructions = {"instructions": [
+        {"id": "INS9", "status": "Open", "contract_id_ex": "514454916",
+         "side": "BUY", "limit_price": 105.0}]}
+    res = run(ip.run_daily_plan(dry_run=False, send_whatsapp=False))
+
+    assert env.mcp.creates == []
+    assert res["instructions"][0]["status"] == "skipped"
+    detail = res["instructions"][0]["detail"]
+    assert "PENDING instruction @ 105" in detail, detail
+    assert "5.0% over the market" in detail and "RE-STAGE" in detail, detail
+    assert any("PENDING instruction" in n for n in res["notes"])
 
 
 def test_terminal_instruction_does_not_dedupe(env):

@@ -78,7 +78,7 @@ from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.tasks import DeviceSnapshotCache
 from app.services import ibkr_mcp
-from app.services.ibkr_spread import limit_from, snap_tick
+from app.services.ibkr_spread import MAX_ABOVE, limit_from, snap_tick
 from app.services.whatsapp_service import whatsapp_service
 
 logger = logging.getLogger(__name__)
@@ -610,6 +610,20 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
         # as daily's pending_conids) -> dedupe keys (conid/symbol, side).
         pending_keys = ibkr_mcp.pending_instruction_keys(
             instr_d if isinstance(instr_d, dict) else {})
+        # Resting LIMIT per conid — Vincent 2026-11-30: a pending instruction
+        # must not turn into an "exaggerated" order while it waits in review
+        # (instructions live up to 7 days), so the run reports one whose
+        # limit has drifted more than MAX_ABOVE over the market. Read-only:
+        # staging stays create-only, nothing is deleted or submitted here.
+        pending_limits: dict = {}
+        for r in ibkr_mcp.pending_instructions(
+                instr_d if isinstance(instr_d, dict) else {}):
+            try:
+                plim = float(r.get("price") or 0)
+            except (TypeError, ValueError):
+                plim = 0.0
+            if plim > 0 and r.get("conid") is not None:
+                pending_limits[str(r["conid"])] = plim
 
         def _chf(qty: float, price: float, fx) -> float:
             return qty * price * (fx or 1.0)
@@ -679,7 +693,15 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                                      "detail": msg})
                 continue
             if (str(conid), "BUY") in pending_keys:
-                msg = f"{key}: instruction already pending — skip"
+                plim = pending_limits.get(str(conid))
+                mkt = float(e.get("price") or 0)
+                if plim and mkt > 0 and plim > mkt * (1.0 + MAX_ABOVE):
+                    msg = (f"{key}: PENDING instruction @ {plim:g} is "
+                           f"{(plim / mkt - 1) * 100:.1f}% over the market "
+                           f"{mkt:g} — RE-STAGE before approving "
+                           f"(left untouched)")
+                else:
+                    msg = f"{key}: instruction already pending — skip"
                 skipped.append(msg)
                 instructions.append({"index": entry_idx[key], "status": "skipped",
                                      "detail": msg})
