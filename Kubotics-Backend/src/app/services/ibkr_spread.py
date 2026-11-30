@@ -29,7 +29,26 @@ ibkr_watch_static.queue_small (the SMALL review-queue instruction).
 """
 from __future__ import annotations
 
+import math
+
 SNAP_TOL = 0.05        # |snap_last / gate_last - 1| above = another line
+
+# IBKR minimum price variation ("tick") per conid, from IBKR's own review
+# rejection: VGSA/SMALL (912229874) instruction 4.2572 -> "price does not
+# match min variation of 0.0005" (Vincent 2026-11-30). A BUY limit is
+# FLOORED to the grid — never up (never over the target, never crosses the
+# ask). Conids not listed keep the historical round(..., 4): their ticks
+# were never reported as a mismatch, so nothing changes for them.
+TICK_BY_CONID = {"912229874": 0.0005}
+
+
+def snap_tick(limit, conid):
+    """`limit` floored to the contract's min price variation, or unchanged
+    when the conid's tick is unknown (or limit is unusable)."""
+    tick = TICK_BY_CONID.get(str(conid))
+    if not tick or not limit or limit <= 0:
+        return limit
+    return round(math.floor(limit / tick + 1e-9) * tick, 4)
 
 
 def _num(v):

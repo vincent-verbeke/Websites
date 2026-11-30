@@ -78,7 +78,7 @@ from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.tasks import DeviceSnapshotCache
 from app.services import ibkr_mcp
-from app.services.ibkr_spread import limit_from
+from app.services.ibkr_spread import limit_from, snap_tick
 from app.services.whatsapp_service import whatsapp_service
 
 logger = logging.getLogger(__name__)
@@ -731,6 +731,10 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
             snap = snaps.get(str(conid))
             limit, rule = limit_from(gate_last, snap,
                                      snap_note or "no snapshot row")
+            # min price variation (Vincent 2026-11-30, VGSA 0.0005): floor
+            # to the contract tick BEFORE sizing — qty floors on the snapped
+            # limit, so the notional can never drift over the target.
+            limit = snap_tick(limit, conid)
             if limit <= 0:
                 msg = f"{key}: no live last — not instructed"
                 skipped.append(msg)

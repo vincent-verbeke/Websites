@@ -385,6 +385,19 @@ def test_spread_rule_no_gate_price_is_zero():
     assert ip.limit_from(0, {"last": {"price": 1.0}}) == (0.0, "no live last")
 
 
+def test_snap_tick_ibkr_min_price_variation():
+    """BUY limits floor to the contract's min price variation (IBKR refused
+    the staged VSML instruction 4.2572: 'price does not match min variation
+    of 0.0005', Vincent 2026-11-30). Floor, never up; unknown conid = the
+    legacy 4dp price, byte-identical with the dev runner."""
+    assert ip.snap_tick(4.2572, "912229874") == 4.257
+    assert ip.snap_tick(4.257, "912229874") == 4.257
+    assert ip.snap_tick(4.25749, "912229874") == 4.257
+    assert ip.snap_tick(4.2579, 912229874) == 4.2575
+    assert ip.snap_tick(145.4555, "78999785") == 145.4555
+    assert ip.snap_tick(0.0, "912229874") == 0.0
+
+
 # --------------------------------------------------------------------------- #
 # Full runs: create payload, sizing, guards                                    #
 # --------------------------------------------------------------------------- #
