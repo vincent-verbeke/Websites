@@ -110,6 +110,10 @@ an explicit, recorded GO. Every decision (dry or live) lands in
 - Spot leg fails/underfills → **no perp order** (deferred; never naked).
 - Perp hedge fails after spot fill → journal `RE-HEDGE pending`, next tick
   closes the gap from the live book.
+- Half-hedged pair (spot grew past its short, or a spot leg with no short
+  at all) → next tick's coverage pass shorts the uncovered remainder ≥2%
+  of the spot leg (`CARRY_TOPUP`; watcher tolerance stays 5%) and a bare
+  spot leg counts as held so the entry loop never re-buys it (2026-12-03).
 - API/DB down mid-cycle → exception logged, next tick re-derives from the
   book; watch ties to needle watchdog for backend-down visibility.
 - `rails not ok` → every tick journals `*_SKIP` with the reason (no

@@ -304,6 +304,116 @@ def test_funding_streak_exit_closes_perp_then_spot():
     assert perp_idx
 
 
+# ------------------------------------------- carry top-up (self-heal) ------
+def test_carry_tick_tops_up_half_hedged_pair():
+    """Authorized by Vincent 2026-12-03: sync used to hard-code hedged=True
+    for every live short, so a spot leg that outgrew its short (LINK 49.1%)
+    never got its perp topped up — only a manual re-short cleared the alert."""
+    mem = Mem()
+    _patch("load_state", mem.load)
+    _patch("save_state", mem.save)
+    _patch("journal", mem.journal)
+    _patch("rails_ok", _ok)
+    perp_orders: list[dict] = []
+
+    async def fake_book():
+        # LINK pair short 22.48 vs spot 44.1686 -> 21.6886 uncovered;
+        # UNI pair short 100 vs spot 100.5 -> 0.5% gap = rounding dust
+        shorts = {"LINKUSDC": -22.48, "UNIUSDT": -100.0}
+        return {"positions": {s: {"amt": a, "entry": 1.0, "side": "SHORT",
+                                  "upnl": 0.0} for s, a in shorts.items()},
+                "spot": {"LINK": 44.1686, "UNI": 100.5},
+                "equity": 6800.0, "available": 4100.0}
+
+    async def fake_public(path, params=None, host=""):
+        if path.endswith("fundingRate"):
+            return 200, [{"fundingRate": 0.0001} for _ in range(90)]
+        if path.endswith("ticker/price"):
+            return 200, {"price": "1.0"}
+        return 200, {}
+
+    async def fake_place(path, params, *, post=True, host=""):
+        if "papi" in path:
+            perp_orders.append(dict(params))
+        return 200, {"ok": True}
+
+    async def fake_steps(symbols):
+        return {s: (1e-8, 1e-3, 5.0) for s in symbols}
+
+    _patch("_place", fake_place)
+    _patch("live_book", fake_book)
+    _patch("_public", fake_public)
+    _patch("_steps", fake_steps)
+
+    res = _run(ex.carry_tick())
+    assert res["ok"] is True
+    # top-up runs BEFORE any entry: first perp order is the gap short,
+    # floored to the step; the dust gap (UNI, 0.5%) adds no order
+    assert perp_orders and perp_orders[0]["symbol"] == "LINKUSDC"
+    assert perp_orders[0]["quantity"] == "21.688"
+    assert perp_orders[0]["positionSide"] == "SHORT"
+    topup = [o for o in mem.orders if o["kind"] == "CARRY_TOPUP"]
+    assert len(topup) == 1 and topup[0]["symbol"] == "LINKUSDC"
+    assert abs(topup[0]["qty"] - 21.688) < 1e-9
+    assert any(a.startswith("top-up LINKUSDC") for a in res["actions"])
+    # LINK spot was never re-bought (held covers the pair + topup keys)
+    entries = [o for o in mem.orders
+               if o["kind"].startswith("CARRY_ENTRY")]
+    assert all(o["symbol"] != "LINKUSDT" for o in entries)
+
+
+def test_carry_tick_hedges_bare_spot_and_never_rebuys_it():
+    """A carry spot leg with NO perp at all (the failed-entry residue) must
+    be shorted once AND block a duplicate spot entry — the old sync dropped
+    it, which is how the DYDX residue doubled (spot 5,824 vs short 2,876)."""
+    mem = Mem()
+    _patch("load_state", mem.load)
+    _patch("save_state", mem.save)
+    _patch("journal", mem.journal)
+    _patch("rails_ok", _ok)
+    perp_orders: list[dict] = []
+
+    async def fake_book():
+        return {"positions": {}, "spot": {"CHR": 100.0},
+                "equity": 6800.0, "available": 4100.0}
+
+    async def fake_public(path, params=None, host=""):
+        if path.endswith("fundingRate"):
+            return 200, [{"fundingRate": 0.0001} for _ in range(90)]
+        if path.endswith("ticker/price"):
+            return 200, {"price": "1.0"}
+        return 200, {}
+
+    async def fake_place(path, params, *, post=True, host=""):
+        if "papi" in path:
+            perp_orders.append(dict(params))
+        return 200, {"ok": True}
+
+    async def fake_steps(symbols):
+        return {s: (1e-8, 1e-3, 5.0) for s in symbols}
+
+    _patch("_place", fake_place)
+    _patch("live_book", fake_book)
+    _patch("_public", fake_public)
+    _patch("_steps", fake_steps)
+
+    res = _run(ex.carry_tick())
+    assert res["ok"] is True
+    topup = [o for o in mem.orders if o["kind"] == "CARRY_TOPUP"]
+    assert len(topup) == 1 and topup[0]["symbol"] == "CHRUSDT"
+    assert topup[0]["qty"] == 100.0
+    assert perp_orders and perp_orders[0]["symbol"] == "CHRUSDT"
+    # the bare leg counts as held: no CHR spot/perp ENTRY may fire
+    chr_entries = [o for o in mem.orders
+                   if o["kind"].startswith("CARRY_ENTRY")
+                   and o["symbol"] == "CHRUSDT"]
+    assert not chr_entries
+    # and the adopted pair is now visible in state (expected-set parity)
+    st = _run(mem.load("carry"))
+    assert "CHRUSDT" in st["open"] and st["open"]["CHRUSDT"]["hedged"]
+    assert any(a.startswith("top-up CHRUSDT") for a in res["actions"])
+
+
 # --------------------------------------------------------------- momentum ----
 def test_momentum_never_touches_carry_shorts_or_untracked_legs():
     mem = Mem()

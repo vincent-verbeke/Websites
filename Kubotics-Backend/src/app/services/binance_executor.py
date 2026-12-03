@@ -74,6 +74,16 @@ def _keys() -> tuple[str, str]:
     return settings.BINANCE_API_KEY, settings.BINANCE_API_SECRET
 
 
+def _spot_asset(spot_sym: str) -> str:
+    """Balance key for a spot trading symbol: live_book() keys spot balances
+    by ASSET ('LINK'), while CARRY_SPOT_MAP values are spot symbols
+    ('LINKUSDT'). Without this, every balance lookup silently missed."""
+    for quote in ("USDT", "USDC", "BUSD", "FDUSD"):
+        if spot_sym.endswith(quote):
+            return spot_sym[:-len(quote)]
+    return spot_sym
+
+
 def _fmt_qty(qty: float, step: float) -> str:
     """Quantize to step WITHOUT stripping integer zeros (challenge bugfix:
     rstrip('0') turned '100.00000000' into '1')."""
@@ -320,7 +330,15 @@ async def carry_universe(top_n: int) -> list[tuple[str, str, float]]:
 
 
 async def carry_tick() -> dict:
-    """One carry cycle: sync from live -> re-hedge -> exits -> entries."""
+    """One carry cycle: sync from live -> exits -> top-up -> entries.
+
+    State is derived from the live book every tick, and so is COVERAGE:
+    every carry spot balance is matched against its perp short(s) and any
+    uncovered remainder (>=2% of the spot leg; watcher tolerance is 5%) is
+    topped up in the re-hedge step. A half-hedged pair must self-heal instead
+    of alerting forever (2026-12-03, authorized by Vincent after the LINK
+    49.1% / DYDX 50.6% residues needed manual re-shorts).
+    """
     ok, why = await rails_ok()
     mode = "dry" if settings.BINANCE_EXECUTOR_DRY_RUN else "live"
     cycle = f"carry-{int(time.time())}"
@@ -342,7 +360,7 @@ async def carry_tick() -> dict:
     open_now: dict[str, dict] = {}
     for perp, pos in shorts.items():
         spot_sym = CARRY_SPOT_MAP[perp]
-        spot_amt = book["spot"].get(spot_sym, 0.0)
+        spot_amt = book["spot"].get(_spot_asset(spot_sym), 0.0)
         meta = (await _steps([perp])).get(perp)
         step_spot = (meta[0] if meta else None) or 0.0
         step_perp = (meta[1] if meta else None) or 0.0
@@ -352,6 +370,32 @@ async def carry_tick() -> dict:
             "hedged": True, "spot_held": spot_amt >= abs(pos["amt"]) * 0.98,
             "entry": pos["entry"],
         }
+
+    # --- coverage: which carry spot is NOT matched by a live short? -------
+    # Per SPOT ASSET (one spot can back several perps: UNIUSDT <- UNIUSDC +
+    # UNIUSDT). The old sync hard-coded hedged=True for every live short and
+    # dropped spot legs with no short at all, so a pair whose spot outgrew
+    # its short (failed perp leg; the entry loop then re-bought the spot)
+    # never topped up — manual re-short was the only path.
+    covered: dict[str, float] = {}
+    for perp, pos in shorts.items():
+        s = CARRY_SPOT_MAP[perp]
+        covered[s] = covered.get(s, 0.0) + abs(pos["amt"])
+    spot_to_perps: dict[str, list[str]] = {}
+    for perp, s in CARRY_SPOT_MAP.items():
+        spot_to_perps.setdefault(s, []).append(perp)
+    topups: dict[str, float] = {}          # perp symbol -> uncovered qty
+    for spot_sym, perps in spot_to_perps.items():
+        sq = book["spot"].get(_spot_asset(spot_sym), 0.0)
+        gap = sq - covered.get(spot_sym, 0.0)
+        if sq <= 0 or gap < 0.02 * sq:      # <=2% = rounding dust (watcher 5%)
+            continue
+        primary = next((p for p in perps if p in shorts), None) or \
+            next((p for p in perps if p == spot_sym), perps[0])
+        topups[primary] = gap
+        if primary in open_now:             # live short exists, spot is bigger
+            open_now[primary]["hedged"] = False
+            open_now[primary]["gap_qty"] = gap
     st["open"] = open_now
     await save_state("carry", st)
 
@@ -384,24 +428,50 @@ async def carry_tick() -> dict:
                               result={"code": code_s, "resp": str(r_s)[:300]})
                 actions.append(f"exit {perp}")
 
-    # --- re-hedge: live spot leg without a short (never naked) -------------
+    # --- re-hedge: top up every uncovered carry spot (self-heal) ----------
     st = await load_state("carry", {"open": {}})
-    for perp, meta in st.get("open", {}).items():
-        if meta.get("hedged"):
-            continue
+    for perp, gap in topups.items():
+        meta = (await _steps([perp])).get(perp)
+        if meta is None or meta[1] is None:
+            continue                          # perp LOT unknown -> defer
+        step_spot, step_perp, min_notional = meta
+        qty_s = _fmt_qty(gap, step_perp)
+        if not qty_s or float(qty_s) <= 0:
+            continue                          # below LOT_SIZE = dust
+        code, t = await _public("/fapi/v1/ticker/price", {"symbol": perp})
+        price = float(t.get("price") or 0) if code == 200 else 0.0
+        if price <= 0 or float(qty_s) * price < min_notional:
+            continue                          # below minNotional = dust
         code_p, r_p = await _place("/papi/v1/um/order", {
             "symbol": perp, "side": "SELL", "type": "MARKET",
-            "quantity": _fmt_qty(meta["qty"], meta["step_perp"]),
-            "positionSide": "SHORT"})
-        meta["hedged"] = code_p == 200
-        await journal("CARRY_HEDGE", symbol=perp, side="SELL",
-                      qty=meta["qty"], mode=mode, cycle=cycle,
-                      result={"code": code_p, "resp": str(r_p)[:300]})
-    await save_state("carry", st)
+            "quantity": qty_s, "positionSide": "SHORT"})
+        await journal("CARRY_TOPUP", symbol=perp, side="SELL",
+                      qty=float(qty_s), price=price,
+                      notional=float(qty_s) * price, mode=mode, cycle=cycle,
+                      result={"code": code_p, "resp": str(r_p)[:300]},
+                      note=f"uncovered spot leg {gap:g}")
+        if code_p == 200:
+            rec = st.get("open", {}).get(perp)
+            if rec is None:                   # bare spot leg: adopt it now
+                st.setdefault("open", {})[perp] = {
+                    "spot": CARRY_SPOT_MAP[perp], "qty": float(qty_s),
+                    "step_spot": step_spot or 0.0,
+                    "step_perp": step_perp or 0.0,
+                    "min_notional": min_notional,
+                    "hedged": True, "gap_qty": 0.0, "spot_held": True,
+                    "entry": price}
+            else:
+                rec["hedged"], rec["gap_qty"] = True, 0.0
+            await save_state("carry", st)
+            actions.append(f"top-up {perp} ({float(qty_s):g})")
+        else:
+            actions.append(f"RE-HEDGE pending {perp}")
 
     # --- entries: top liquid pairs with positive net30d not yet held -------
     cand = await carry_universe(settings.BINANCE_EXECUTOR_CARRY_TOP_N)
-    held = set(st.get("open", {}))
+    # topup-only perps (bare spot legs) also count as held: re-buying that
+    # spot is exactly how the residue doubled in the first place
+    held = set(st.get("open", {})) | set(topups)
     for perp, spot_sym, net in cand:
         if perp in held or len(st.get("open", {})) >= \
                 settings.BINANCE_EXECUTOR_CARRY_TOP_N:
