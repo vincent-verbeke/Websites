@@ -37,6 +37,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -62,6 +63,10 @@ CARRY_SPOT_MAP: dict[str, str] = {
     "LINKUSDC": "LINKUSDT", "LTCUSDC": "LTCUSDT", "SSVUSDT": "SSVUSDT",
     "NEARUSDC": "NEARUSDT", "ARBUSDC": "ARBUSDT", "VETUSDT": "VETUSDT",
     "JOEUSDT": "JOEUSDT",
+    # bare SHIB spot leg (107.48M SHIB ~= $333, unhedged since forever)
+    # adopted 2026-12-15 — Binance lists NO plain SHIB perp, only
+    # 1000SHIBUSDT (1 contract unit = 1000 SHIB) -> see _perp_mult().
+    "1000SHIBUSDT": "SHIBUSDT",
 }
 
 BARS_FORM = 60 * 4          # 60 x 4h bars of formation momentum (xsec)
@@ -82,6 +87,22 @@ def _spot_asset(spot_sym: str) -> str:
         if spot_sym.endswith(quote):
             return spot_sym[:-len(quote)]
     return spot_sym
+
+
+def _perp_mult(perp: str, spot_sym: str) -> float:
+    """Perp CONTRACT UNITS per spot unit (1.0 for every 1:1 pair).
+
+    Binance's 1000-prefixed contracts (1000SHIBUSDT = 1000 SHIB per unit)
+    break the qty==qty assumption every carry leg was written with: without
+    this, hedging the bare SHIB spot leg would size a 107,477,979-unit
+    short ($333k, 1000x oversized) instead of 107,477 units ($333).
+    """
+    asset = _spot_asset(spot_sym)
+    base = perp[:-4] if perp.endswith(("USDT", "USDC")) else perp
+    m = re.match(r"^10+(.+)$", base)
+    if m and m.group(1) == asset:
+        return float(int(base[:len(base) - len(m.group(1))]))
+    return 1.0
 
 
 def _fmt_qty(qty: float, step: float) -> str:
@@ -360,14 +381,17 @@ async def carry_tick() -> dict:
     open_now: dict[str, dict] = {}
     for perp, pos in shorts.items():
         spot_sym = CARRY_SPOT_MAP[perp]
+        mult = _perp_mult(perp, spot_sym)
         spot_amt = book["spot"].get(_spot_asset(spot_sym), 0.0)
         meta = (await _steps([perp])).get(perp)
         step_spot = (meta[0] if meta else None) or 0.0
         step_perp = (meta[1] if meta else None) or 0.0
+        qty_spot = abs(pos["amt"]) * mult      # 1000-contracts: spot units
         open_now[perp] = {
-            "spot": spot_sym, "qty": abs(pos["amt"]),
+            "spot": spot_sym, "qty": qty_spot,
+            "qty_perp": abs(pos["amt"]),       # CONTRACT units (order size)
             "step_spot": step_spot, "step_perp": step_perp,
-            "hedged": True, "spot_held": spot_amt >= abs(pos["amt"]) * 0.98,
+            "hedged": True, "spot_held": spot_amt >= qty_spot * 0.98,
             "entry": pos["entry"],
         }
 
@@ -380,7 +404,9 @@ async def carry_tick() -> dict:
     covered: dict[str, float] = {}
     for perp, pos in shorts.items():
         s = CARRY_SPOT_MAP[perp]
-        covered[s] = covered.get(s, 0.0) + abs(pos["amt"])
+        # coverage in SPOT units: a 1000-contract short of 107,477 units
+        # covers 107,477,000 SHIB, not 107,477
+        covered[s] = covered.get(s, 0.0) + abs(pos["amt"]) * _perp_mult(perp, s)
     spot_to_perps: dict[str, list[str]] = {}
     for perp, s in CARRY_SPOT_MAP.items():
         spot_to_perps.setdefault(s, []).append(perp)
@@ -411,10 +437,12 @@ async def carry_tick() -> dict:
             # perp CLOSE first (long spot may linger, never a naked short)
             code_p, r_p = await _place("/papi/v1/um/order", {
                 "symbol": perp, "side": "BUY", "type": "MARKET",
-                "quantity": _fmt_qty(meta["qty"], meta["step_perp"]),
+                "quantity": _fmt_qty(meta.get("qty_perp", meta["qty"]),
+                                     meta["step_perp"]),
                 "positionSide": "SHORT"})
             await journal("CARRY_EXIT_PERP", symbol=perp, side="BUY",
-                          qty=meta["qty"], mode=mode, cycle=cycle,
+                          qty=meta.get("qty_perp", meta["qty"]), mode=mode,
+                          cycle=cycle,
                           result={"code": code_p, "resp": str(r_p)[:300]},
                           note=f"funding streak {streak}")
             if code_p == 200:
@@ -435,7 +463,9 @@ async def carry_tick() -> dict:
         if meta is None or meta[1] is None:
             continue                          # perp LOT unknown -> defer
         step_spot, step_perp, min_notional = meta
-        qty_s = _fmt_qty(gap, step_perp)
+        # gap is in SPOT units; a 1000-contract perp needs gap/1000 units
+        qty_s = _fmt_qty(gap / _perp_mult(perp, CARRY_SPOT_MAP[perp]),
+                         step_perp)
         if not qty_s or float(qty_s) <= 0:
             continue                          # below LOT_SIZE = dust
         code, t = await _public("/fapi/v1/ticker/price", {"symbol": perp})
@@ -454,7 +484,10 @@ async def carry_tick() -> dict:
             rec = st.get("open", {}).get(perp)
             if rec is None:                   # bare spot leg: adopt it now
                 st.setdefault("open", {})[perp] = {
-                    "spot": CARRY_SPOT_MAP[perp], "qty": float(qty_s),
+                    "spot": CARRY_SPOT_MAP[perp],
+                    "qty": float(_fmt_qty(gap, step_spot)) if step_spot
+                    else gap,                        # SPOT units
+                    "qty_perp": float(qty_s),                # CONTRACT units
                     "step_spot": step_spot or 0.0,
                     "step_perp": step_perp or 0.0,
                     "min_notional": min_notional,
@@ -490,37 +523,47 @@ async def carry_tick() -> dict:
                           note="missing spot/perp LOT_SIZE filter data")
             continue
         step_spot, step_perp, min_notional = meta
-        qty = float(_fmt_qty(qty, min(step_spot, step_perp)))
-        if qty * price < min_notional:
-            await journal("CARRY_ENTRY_SKIP", symbol=perp, qty=qty,
-                          price=price, notional=qty * price, mode=mode,
+        mult = _perp_mult(perp, spot_sym)
+        if mult == 1.0:
+            # 1:1 pairs keep the original joint rounding exactly
+            qty = float(_fmt_qty(qty, min(step_spot, step_perp)))
+            qty_spot = qty_p = qty
+        else:
+            # price is the PERP price: notional/price = CONTRACT units,
+            # spot units = contracts x multiplier (1000SHIBUSDT: x1000)
+            qty_spot = float(_fmt_qty(qty * mult, step_spot))
+            qty_p = float(_fmt_qty(qty_spot / mult, step_perp))
+        if qty_p * price < min_notional:
+            await journal("CARRY_ENTRY_SKIP", symbol=perp, qty=qty_p,
+                          price=price, notional=qty_p * price, mode=mode,
                           cycle=cycle, note=f"minNotional={min_notional}")
             continue
         # spot leg FIRST: fills -> then the perp short (never naked)
         code_s, r_s = await _place("/api/v3/order", {
             "symbol": spot_sym, "side": "BUY", "type": "MARKET",
-            "quantity": _fmt_qty(qty, step_spot)}, host=SPOT_HOST)
+            "quantity": _fmt_qty(qty_spot, step_spot)}, host=SPOT_HOST)
         await journal("CARRY_ENTRY_SPOT", symbol=spot_sym, side="BUY",
-                      qty=qty, price=price, notional=qty * price, mode=mode,
-                      cycle=cycle,
+                      qty=qty_spot, price=price, notional=qty_spot * price,
+                      mode=mode, cycle=cycle,
                       result={"code": code_s, "resp": str(r_s)[:300]})
         if code_s != 200:
             actions.append(f"deferred {perp} (spot did not fill)")
             continue
         code_p, r_p = await _place("/papi/v1/um/order", {
             "symbol": perp, "side": "SELL", "type": "MARKET",
-            "quantity": _fmt_qty(qty, step_perp), "positionSide": "SHORT"})
+            "quantity": _fmt_qty(qty_p, step_perp), "positionSide": "SHORT"})
         await journal("CARRY_ENTRY_PERP", symbol=perp, side="SELL",
-                      qty=qty, price=price, notional=qty * price, mode=mode,
-                      cycle=cycle,
+                      qty=qty_p, price=price, notional=qty_p * price,
+                      mode=mode, cycle=cycle,
                       result={"code": code_p, "resp": str(r_p)[:300]},
                       note=f"net30d={net:.5f}")
         st.setdefault("open", {})[perp] = {
-            "spot": spot_sym, "qty": qty, "step_spot": step_spot,
+            "spot": spot_sym, "qty": qty_spot, "qty_perp": qty_p,
+            "step_spot": step_spot,
             "step_perp": step_perp, "hedged": code_p == 200,
             "spot_held": True, "entry": price}
         await save_state("carry", st)
-        actions.append(f"entry {perp} ({qty:g} @ {price:g})")
+        actions.append(f"entry {perp} ({qty_spot:g} @ {price:g})")
         if code_p != 200:
             actions.append(f"RE-HEDGE pending {perp}")
 

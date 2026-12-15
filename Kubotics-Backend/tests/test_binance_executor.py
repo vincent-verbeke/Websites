@@ -561,3 +561,62 @@ def test_carry_entry_defers_when_spot_step_missing():
     assert placed == []                                   # never half-pair
     kinds = [o["kind"] for o in mem.orders]
     assert kinds and all(k == "CARRY_ENTRY_DEFER" for k in kinds)
+
+
+# ------------------------------------------- 1000-contract hedge (SHIB) ----
+def test_carry_topup_sizes_1000_contract_perp_in_contract_units():
+    """SHIB hedge 2026-12-15: Binance lists NO plain SHIB perp, only
+    1000SHIBUSDT (1 contract unit = 1000 SHIB). The coverage gap is in SPOT
+    units and must be divided by the contract multiplier — otherwise the
+    top-up sends a 107,477,979-unit short (~$333k, 1000x oversized) instead
+    of 107,477 units (~$333)."""
+    mem = Mem()
+    _patch("load_state", mem.load)
+    _patch("save_state", mem.save)
+    _patch("journal", mem.journal)
+    _patch("rails_ok", _ok)
+    perp_orders: list[dict] = []
+
+    async def fake_book():
+        return {"positions": {}, "spot": {"SHIB": 107_477_979.06},
+                "equity": 4457.0, "available": 4302.0}
+
+    async def fake_public(path, params=None, host=""):
+        if path.endswith("fundingRate"):
+            return 200, [{"fundingRate": 0.0001} for _ in range(90)]
+        if path.endswith("ticker/price"):
+            return 200, {"price": "0.0031"}
+        return 200, {}
+
+    async def fake_place(path, params, *, post=True, host=""):
+        if "papi" in path:
+            perp_orders.append(dict(params))
+        return 200, {"ok": True}
+
+    async def fake_steps(symbols):
+        return {s: (1.0, 1.0, 5.0) for s in symbols}
+
+    _patch("_place", fake_place)
+    _patch("live_book", fake_book)
+    _patch("_public", fake_public)
+    _patch("_steps", fake_steps)
+
+    res = _run(ex.carry_tick())
+    assert res["ok"] is True
+    topup = [o for o in mem.orders if o["kind"] == "CARRY_TOPUP"]
+    assert len(topup) == 1 and topup[0]["symbol"] == "1000SHIBUSDT"
+    # 107,477,979.06 SHIB / 1000 -> 107,477.979 units -> floored 107,477
+    assert topup[0]["qty"] == 107477.0
+    assert abs(topup[0]["notional"] - 107477 * 0.0031) < 1e-9
+    assert perp_orders and perp_orders[0]["symbol"] == "1000SHIBUSDT"
+    assert perp_orders[0]["quantity"] == "107477"
+    assert perp_orders[0]["positionSide"] == "SHORT"
+    # the bare leg counts as held -> the entry loop must NOT buy SHIB spot
+    assert not [o for o in mem.orders
+                if o["kind"] == "CARRY_ENTRY_SPOT"
+                and o["symbol"] == "SHIBUSDT"]
+    # state keeps BOTH units: spot qty for the spot leg, contracts for exits
+    st = _run(mem.load("carry"))
+    rec = st["open"]["1000SHIBUSDT"]
+    assert rec["qty"] == 107477979.0 and rec["qty_perp"] == 107477.0
+    assert rec["spot"] == "SHIBUSDT" and rec["hedged"] is True

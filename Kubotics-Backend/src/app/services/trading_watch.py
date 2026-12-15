@@ -29,6 +29,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
 import time
 import urllib.parse
 from datetime import UTC, datetime, timedelta, timezone
@@ -49,7 +50,8 @@ SPOT = "https://api.binance.com"
 
 # live carry book 2026-12-15 (synced with executor carry open state)
 CARRY = {"CHRUSDT": "CHR", "NEARUSDC": "NEAR",
-         "SFPUSDT": "SFP", "UNIUSDC": "UNI", "UNIUSDT": "UNI"}
+         "SFPUSDT": "SFP", "UNIUSDC": "UNI", "UNIUSDT": "UNI",
+         "1000SHIBUSDT": "SHIB"}
 HEDGE_TOL = 0.05           # 5% qty mismatch = broken hedge
 NEG_FUNDING_ALERT = -0.50  # book est24h funding below this (USD) -> alert
 CHANNEL = "trading_watch"
@@ -88,6 +90,20 @@ async def fetch_book() -> tuple[list[dict], dict[str, float], dict[str, float]]:
     return perps, spot, rates
 
 
+def _base_asset(sym: str) -> tuple[str, float]:
+    """('SHIB', 1000.0) for 1000SHIBUSDT — contract units -> SPOT units.
+
+    Binance's 1000-prefixed contracts (1 unit = 1000 of the base) must be
+    scaled before they can be compared with a spot balance, else the SHIB
+    short (107,477 units) reads as 99.9% uncovered against 107.48M spot.
+    """
+    base = sym[:-4] if sym.endswith(("USDT", "USDC")) else sym
+    m = re.match(r"^10+(.+)$", base)
+    if m:
+        return m.group(1), float(int(base[:len(base) - len(m.group(1))]))
+    return base, 1.0
+
+
 def evaluate(perps: list[dict], spot: dict[str, float], rates: dict[str, float],
              expected: list[str] | None = None) -> list[str]:
     """Pure checks — ported 1:1 from the dev-PC watcher (sign fixed 2026-11-01:
@@ -106,7 +122,8 @@ def evaluate(perps: list[dict], spot: dict[str, float], rates: dict[str, float],
         amt = float(p["positionAmt"])
         sym = p.get("symbol") or ""
         if amt < 0 and sym.endswith(("USDT", "USDC")):
-            short_by_asset[sym[:-4]] = short_by_asset.get(sym[:-4], 0.0) + amt
+            asset, mult = _base_asset(sym)
+            short_by_asset[asset] = short_by_asset.get(asset, 0.0) + amt * mult
     carry_assets = set(CARRY.values())
     for asset in sorted(carry_assets | set(short_by_asset)):
         sq = spot.get(asset, 0.0)

@@ -135,14 +135,13 @@ class Settings(BaseSettings):
     TRADING_WATCH_ALERT_COOLDOWN_S: int = 7200
     TRADING_WATCH_SMS_ENABLED: bool = False
     TRADING_WATCH_SMS_TO: str = "+41797481975"
-    # expected open perp symbols (drift = alert); reference/fallback list —
-    # live source of truth is the executor state (carry open ∪ momentum
-    # basket). Refreshed to the live book 2026-12-15 (was the 2026-11-01
-    # 13-leg book): 15 symbols, mirrors .aws/task-definition.json env.
+    # reference/fallback list — live source of truth is the executor state
+    # (carry open ∪ momentum basket). Refreshed to the live book 2026-12-15
+    # (was the 2026-11-01 13-leg book): mirrors .aws/task-definition.json env.
     TRADING_WATCH_EXPECTED_PERP: str = (
-        "BTWUSDT,CHRUSDT,DODOXUSDT,EDENUSDT,FIGHTUSDT,ICNTUSDT,NEARUSDC,"
-        "OUSDT,PIEVERSEUSDT,POWERUSDT,SFPUSDT,SHELLUSDT,SKYAIUSDT,"
-        "UNIUSDC,UNIUSDT"
+        "1000SHIBUSDT,BTWUSDT,CHRUSDT,DODOXUSDT,EDENUSDT,FIGHTUSDT,"
+        "ICNTUSDT,NEARUSDC,OUSDT,PIEVERSEUSDT,POWERUSDT,SFPUSDT,"
+        "SHELLUSDT,SKYAIUSDT,UNIUSDC,UNIUSDT"
     )
 
     # --- Binance Executor (Vincent GO 2026-11-28: “call it Binance Executor

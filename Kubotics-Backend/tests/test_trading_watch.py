@@ -25,13 +25,15 @@ def _healthy_book() -> tuple[list[dict], dict[str, float], dict[str, float]]:
         _perp("CHRUSDT", -2512, 0.09), _perp("NEARUSDC", -66, 0.4),
         _perp("SFPUSDT", -195, 0.3),
         _perp("UNIUSDC", -6, 6.5), _perp("UNIUSDT", -95, 6.6),
+        _perp("1000SHIBUSDT", -107477, 0.0031),
         _perp("BTWUSDT", 6, 1.9), _perp("DODOXUSDT", 340, 0.037),
         _perp("EDENUSDT", 500, 0.025), _perp("FIGHTUSDT", 1211, 0.01),
         _perp("ICNTUSDT", 40, 0.31), _perp("OUSDT", 16, 0.78),
         _perp("PIEVERSEUSDT", 900, 0.014), _perp("POWERUSDT", 104, 0.12),
         _perp("SHELLUSDT", 335, 0.037), _perp("SKYAIUSDT", 70, 0.18),
     ]
-    spot = {"CHR": 2509.5, "NEAR": 66.2, "SFP": 194.8, "UNI": 101.1}
+    spot = {"CHR": 2509.5, "NEAR": 66.2, "SFP": 194.8, "UNI": 101.1,
+            "SHIB": 107_477_979.0}
     rates = {p["symbol"]: 0.0001 for p in perps}
     return perps, spot, rates
 
@@ -200,3 +202,22 @@ def test_expected_perp_follows_executor_state_then_falls_back():
             settings.TRADING_WATCH_EXPECTED_PERP.split(",")
     finally:
         exsvc.load_state = orig
+
+
+def test_1000_contract_hedge_coverage_is_compared_in_spot_units():
+    """1000SHIBUSDT (1 unit = 1000 SHIB) must be scaled before it is
+    compared with the spot balance: 107,477 contract units cover
+    107,477,000 SHIB, not 107,477 (else every 1000-prefixed carry leg
+    reads as ~100% uncovered)."""
+    spot = {"SHIB": 107_477_979.0}
+    rates = {"1000SHIBUSDT": 0.0001}
+    hedged = [_perp("1000SHIBUSDT", -107477, 0.0031)]
+    out = tw.evaluate(hedged, spot, rates, expected=["1000SHIBUSDT"])
+    assert not any("SHIB" in p for p in out), out
+    # no short at all -> the bare spot leg must still be flagged unhedged
+    out = tw.evaluate([], spot, rates, expected=[])
+    assert any("SHIB" in p and "GONE" in p for p in out), out
+    # a 1000x under-hedge (units mistaken for SHIB) must still alert
+    out = tw.evaluate([_perp("1000SHIBUSDT", -1, 0.0031)], spot, rates,
+                      expected=["1000SHIBUSDT"])
+    assert any("SHIB" in p and "mismatch" in p for p in out), out

@@ -52,6 +52,16 @@ need journal `*_DEFER` and retry next cycle — never guessed sizes.
 momentum basket), falling back to `TRADING_WATCH_EXPECTED_PERP`. The satellite
 rotates every 4h; the static list would alert-storm after rotation.
 
+**1000-contracted perps (2026-12-15, SHIB hedge).** Binance has no plain SHIB
+perp, only `1000SHIBUSDT` (1 contract unit = 1000 SHIB). `_perp_mult(perp,
+spot_sym)` returns the units-per-spot-unit multiplier (1.0 for every 1:1 pair,
+so existing legs are untouched) and is applied wherever a perp quantity meets
+a SPOT quantity: coverage/`spot_held` (state derivation), the CARRY_TOPUP gap,
+the funding-streak perp close, carry entry sizing (spot qty = contracts ×
+multiplier) and `trading_watch`'s `_base_asset()` hedge comparison. Miss it and
+the top-up would size a 107,477,979-unit short (~$333k) instead of 107,477
+(~$333).
+
 ### First live day (2026-11-28, evidence in the journal)
 - Dry E2E caught the silent-empty-book defect → `live_book` fails loud.
 - GO LIVE 08:57: momentum entered the formation top-10 @12.5 (all filled);
