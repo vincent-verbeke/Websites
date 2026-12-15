@@ -138,6 +138,19 @@ def test_sender_hard_filter_never_answer_rules():
     assert ma.sender_hard_filter("liz.mallet@hotmail.com", own) is None
 
 
+def test_sender_hard_filter_generic_mailboxes_never_answered():
+    # Vincent 2026-12-15: "Do not send, do not reply to such generic mailboxes"
+    own = {"me@corp.ch"}
+    assert ma.sender_hard_filter("admin@tcried.ch", own) == "generic_mailbox:admin"
+    assert ma.sender_hard_filter("Mitglieder@Tcried.ch", own) == "generic_mailbox:mitglieder"
+    assert ma.sender_hard_filter("info@anywhere.ch", own) == "generic_mailbox:info"
+    assert ma.sender_hard_filter("office+x@x.ch", own) == "generic_mailbox:office"
+    # person mailboxes and person-ROLE addresses stay eligible
+    assert ma.sender_hard_filter("clubmanager@tcried.ch", own) is None
+    assert ma.sender_hard_filter("praesident@tcried.ch", own) is None
+    assert ma.sender_hard_filter("first.last@corp.ch", own) is None
+
+
 def test_header_hard_filter_q14_never_autoreplies():
     assert ma.header_hard_filter({"auto-submitted": "auto-generated"}) == "auto_submitted"
     assert ma.header_hard_filter({"auto-submitted": "no"}) is None  # RFC 3834 human
@@ -523,6 +536,22 @@ def test_exclude_filter_sender_domain_subject_and_pass():
                              senders, subjects) is None
     assert ma.exclude_filter("liz.mallet@hotmail.com", None,
                              senders, subjects) is None
+
+
+def test_exclude_filter_generic_mailboxes_any_domain():
+    # Vincent 2026-12-15: shared/role inboxes never answered, any domain
+    assert (ma.exclude_filter("admin@tcried.ch", "x", "", "")
+            == "generic_mailbox:admin")
+    assert (ma.exclude_filter("MITGLIEDER@tcried.ch", None, "", "")
+            == "generic_mailbox:mitglieder")
+    assert (ma.exclude_filter("info+ticket@vendor.ch", "x", "", "")
+            == "generic_mailbox:info")
+    # configured exact seeds keep their own reason (run first)
+    assert (ma.exclude_filter("INFO@ricardo.ch", "x", "info@ricardo.ch", "")
+            == "sender:info@ricardo.ch")
+    # person mailboxes pass
+    assert ma.exclude_filter("clubmanager@tcried.ch", "hi", "", "") is None
+    assert ma.exclude_filter("first.last@corp.ch", None, "", "") is None
 
 
 def test_summary_time_reached_boundaries():

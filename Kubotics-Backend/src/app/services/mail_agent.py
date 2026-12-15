@@ -43,6 +43,19 @@ SCAN_TOP = 100
 WATERMARK_DATASET = "kubot_mail_watermark"
 WATERMARK_KEY = "watermark"
 
+# Generic/role mailboxes (Vincent 2026-12-15: "Do not send, do not reply
+# to such generic mailboxes") — shared inboxes no single person owns
+# (admin@, info@, mitglieder@, ...). Local part matched case-insensitively
+# at ANY domain (plus-tag stripped), before any LLM call AND re-checked at
+# send time. Person-role addresses (clubmanager@, praesident@) stay
+# eligible; exact/domain seeds stay in MAIL_AGENT_EXCLUDE_SENDERS.
+GENERIC_MAILBOX_LOCALPARTS = frozenset({
+    "admin", "administrator", "billing", "contact", "hello", "hr",
+    "info", "jobs", "kontakt", "mail", "marketing", "mitglieder",
+    "news", "newsletter", "office", "post", "postfach", "press",
+    "reception", "sales", "service", "support", "team",
+})
+
 
 class GraphThrottled(Exception):
     """429 with a Retry-After hint — the loop backs off instead of hammering."""
@@ -104,6 +117,10 @@ def sender_hard_filter(sender: str, own: set[str]) -> str | None:
     if local.startswith(("noreply", "no-reply", "no_reply", "do-not-reply",
                          "donotreply", "do_not_reply")):
         return "noreply_sender"
+    if local.split("+", 1)[0] in GENERIC_MAILBOX_LOCALPARTS:
+        # Vincent 2026-12-15: never answer shared/role inboxes (admin@,
+        # mitglieder@, info@, ...) — also re-checked in exclude_filter.
+        return f"generic_mailbox:{local.split('+', 1)[0]}"
     return None
 
 
@@ -155,10 +172,11 @@ def exclude_filter(sender: str, subject: str | None, senders_csv: str,
                    subjects_csv: str) -> str | None:
     """Deterministic never-answer list (2026-11-29 incident) — reason or None.
 
-    Case-insensitive: exact sender, sender domain, then subject substring.
-    Runs BEFORE any LLM call so machine mail (login codes, receipts, ...)
-    costs nothing and can never be answered even if the classifier would
-    approve it. ``security@account.meta.com`` replied 8 times before this.
+    Case-insensitive: exact sender, sender domain, generic role local-part
+    (2026-12-15), then subject substring. Runs BEFORE any LLM call so
+    machine mail (login codes, receipts, ...) costs nothing and can never
+    be answered even if the classifier would approve it.
+    ``security@account.meta.com`` replied 8 times before this.
     """
     s = (sender or "").strip().lower()
     exact, domains = parse_exclude_senders(senders_csv)
@@ -168,6 +186,9 @@ def exclude_filter(sender: str, subject: str | None, senders_csv: str,
         domain = s.rsplit("@", 1)[-1]
         if domain in domains:
             return f"sender:@{domain}"
+        local = s.split("@", 1)[0].split("+", 1)[0]
+        if local in GENERIC_MAILBOX_LOCALPARTS:
+            return f"generic_mailbox:{local}"
     subj = (subject or "").strip().lower()
     if subj:
         for raw in (subjects_csv or "").split(","):

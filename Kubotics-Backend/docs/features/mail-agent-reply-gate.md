@@ -15,7 +15,13 @@ Three mechanisms, in order of attack:
 
 1. **Deterministic exclusion list** — senders/subjects that must NEVER be
    answered, checked BEFORE any LLM call (and again at send time as a
-   defensive recheck).
+   defensive recheck). 2026-12-15 (Vincent: *"Do not send, do not reply to
+   such generic mailboxes"*): generic/role local-parts (`admin`, `info`,
+   `mitglieder`, `office`, `support`, … — `GENERIC_MAILBOX_LOCALPARTS` in
+   `mail_agent.py`) are never answered at ANY domain, at claim time
+   (`sender_hard_filter` → `hard_filter:generic_mailbox:*`) and again in
+   `exclude_filter` (pre-LLM + send-time recheck). Person mailboxes and
+   person-role addresses (`clubmanager@`, `praesident@`) stay eligible.
 2. **LLM reply gate (critical check)** — runs after classify, BEFORE compose,
    only for messages the matrix wants to answer: `go` → compose + send as
    before; `hold` → draft kept, NOT sent, joins the evening summary;
@@ -103,6 +109,7 @@ re-checks exclusions, Phase-B, daily cap and 24h cooldown.
 
 - [x] Sent-items review of every auto-reply since 2026-11-08 (evidence table above)
 - [x] Exclusion lists (`exclude_filter`: exact sender / @domain / subject substring)
+- [x] Generic mailboxes never answered (`GENERIC_MAILBOX_LOCALPARTS`, claim + pre-LLM + send-time; Vincent 2026-12-15)
 - [x] Applied before detail fetch + defensive recheck at send time
 - [x] LLM critical gate before compose (go/hold/never, fail-closed, audit in `classification.gate`)
 - [x] Gate holds keep the draft + `needs_review`
