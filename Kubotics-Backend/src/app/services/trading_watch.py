@@ -47,8 +47,9 @@ FAPI = "https://fapi.binance.com"
 PAPI = "https://papi.binance.com"
 SPOT = "https://api.binance.com"
 
-CARRY = {"CHRUSDT": "CHR", "DYDXUSDT": "DYDX", "PEOPLEUSDT": "PEOPLE",
-         "SFPUSDT": "SFP", "UNIUSDC": "UNI"}
+# live carry book 2026-12-15 (synced with executor carry open state)
+CARRY = {"CHRUSDT": "CHR", "NEARUSDC": "NEAR",
+         "SFPUSDT": "SFP", "UNIUSDC": "UNI", "UNIUSDT": "UNI"}
 HEDGE_TOL = 0.05           # 5% qty mismatch = broken hedge
 NEG_FUNDING_ALERT = -0.50  # book est24h funding below this (USD) -> alert
 CHANNEL = "trading_watch"

@@ -72,7 +72,7 @@ GET  /api/v1/trading/watch/status  # flags, expected symbols, last_alert payload
 | `TRADING_WATCH_ALERT_COOLDOWN_S` | `7200` | alert suppression window |
 | `TRADING_WATCH_SMS_ENABLED` | `false` | SNS SMS channel |
 | `TRADING_WATCH_SMS_TO` | `+41797481975` | SMS destination |
-| `TRADING_WATCH_EXPECTED_PERP` | current 13 symbols | drift baseline |
+| `TRADING_WATCH_EXPECTED_PERP` | current 15 symbols (live book 2026-12-15) | drift baseline |
 
 Injection path: `Kubotics-Backend/.aws/task-definition.json` `environment`
 (private repo — same pattern the repo already uses; values are never logged

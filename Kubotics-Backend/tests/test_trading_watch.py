@@ -20,17 +20,18 @@ def _perp(sym: str, amt: float, px: float) -> dict:
 
 
 def _healthy_book() -> tuple[list[dict], dict[str, float], dict[str, float]]:
+    # mirrors the live book 2026-12-15: 5 carry shorts + 10 momentum legs
     perps = [
-        _perp("CHRUSDT", -2512, 0.09), _perp("DYDXUSDT", -406.1, 1.1),
-        _perp("PEOPLEUSDT", -6495, 0.02), _perp("SFPUSDT", -195, 0.3),
-        _perp("UNIUSDC", -6, 6.5),
-        _perp("QUSDT", 97, 0.128), _perp("AGTUSDT", 136, 0.09),
-        _perp("BTWUSDT", 6, 1.9), _perp("BULLAUSDT", 176, 0.07),
-        _perp("AKEUSDT", 416, 0.03), _perp("JCTUSDT", 1933, 0.0064),
-        _perp("INITUSDT", 80, 0.155), _perp("MUBARAKUSDT", 236, 0.053),
+        _perp("CHRUSDT", -2512, 0.09), _perp("NEARUSDC", -66, 0.4),
+        _perp("SFPUSDT", -195, 0.3),
+        _perp("UNIUSDC", -6, 6.5), _perp("UNIUSDT", -95, 6.6),
+        _perp("BTWUSDT", 6, 1.9), _perp("DODOXUSDT", 340, 0.037),
+        _perp("EDENUSDT", 500, 0.025), _perp("FIGHTUSDT", 1211, 0.01),
+        _perp("ICNTUSDT", 40, 0.31), _perp("OUSDT", 16, 0.78),
+        _perp("PIEVERSEUSDT", 900, 0.014), _perp("POWERUSDT", 104, 0.12),
+        _perp("SHELLUSDT", 335, 0.037), _perp("SKYAIUSDT", 70, 0.18),
     ]
-    spot = {"CHR": 2509.5, "DYDX": 405.7, "PEOPLE": 6289.7,
-            "SFP": 194.8, "UNI": 5.99}
+    spot = {"CHR": 2509.5, "NEAR": 66.2, "SFP": 194.8, "UNI": 101.1}
     rates = {p["symbol"]: 0.0001 for p in perps}
     return perps, spot, rates
 
@@ -78,9 +79,9 @@ def test_position_drift_alerts_both_ways():
     out = tw.evaluate(perps + [_perp("HACKEDUSDT", 100, 1.0)], spot,
                       rates, expected=EXPECTED)
     assert any("NEW perp" in p and "HACKEDUSDT" in p for p in out)
-    shrunk = [p for p in perps if p["symbol"] != "QUSDT"]
+    shrunk = [p for p in perps if p["symbol"] != "BTWUSDT"]
     out = tw.evaluate(shrunk, spot, rates, expected=EXPECTED)
-    assert any("CLOSED perp" in p and "QUSDT" in p for p in out), out
+    assert any("CLOSED perp" in p and "BTWUSDT" in p for p in out), out
 
 
 def test_event_id_stable_per_minute_and_distinct_for_different_problems():
