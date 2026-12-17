@@ -343,8 +343,9 @@ def compute_plan(state: dict, quotes: dict) -> dict:
                  values render "-", exactly like the dev table) plus
                  action/reason (buy/wait/skip/error + why; the 30d-low
                  warning rides in reason),
-      * entries — the confirmed plan candidates (verdict BUY, not held,
-                 remaining > 0.5) in daily's stage-2 order,
+      * entries — the confirmed plan candidates (verdict BUY, remaining
+                 > 0.5 — held sleeves with headroom after a capital raise
+                 included) in daily's stage-2 order,
       * stale  — sleeves whose gate fetch failed (daily's gate_stale list),
       * notes  — daily's console annotations for this stage.
 
@@ -386,16 +387,19 @@ def compute_plan(state: dict, quotes: dict) -> dict:
         invested = float(s.get("invested_chf") or 0.0)
         remaining = p["target_chf"] - invested
         in_plan = True
-        if status == "held" or remaining <= 0.5 or verdict != "BUY":
+        # held only means bought — a capital raise gives it headroom
+        # (scaled_port: open = new target − invested), so ONLY at-target
+        # closes a sleeve; _run re-checks after reconcile books the
+        # position (never over).
+        if remaining <= 0.5 or verdict != "BUY":
             in_plan = False
         warn = "; AT 30d LOW" if g.get("range_pos") is not None \
             and g.get("range_pos") <= 5 else ""
         if not in_plan:
-            if status == "held":
-                action, reason = "skip", "held"
-            elif remaining <= 0.5:
+            if remaining <= 0.5:
                 action, reason = (
                     "skip",
+                    "held" if status == "held" else
                     f"target reached (remaining CHF {remaining:.2f} <= 0.50)",
                 )
             elif verdict == "N/A":
@@ -680,7 +684,7 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                 instructions.append({"index": entry_idx[key], "status": "skipped",
                                      "detail": msg})
                 continue
-            if s.get("status") == "held" or remaining <= 0.5:
+            if remaining <= 0.5:
                 msg = f"{key}: completed/reconciled this run — skip"
                 skipped.append(msg)
                 instructions.append({"index": entry_idx[key], "status": "skipped",

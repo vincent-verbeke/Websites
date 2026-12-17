@@ -352,6 +352,36 @@ def test_target_reached_reason_for_partial_sleeve():
     assert row["action"] == "skip" and "target reached" in row["reason"]
 
 
+def test_held_sleeve_with_headroom_plans_top_up_after_capital_raise():
+    # 2026-12-17 deposit: capital 10k -> 20k doubles every target; a held
+    # sleeve (position booked) must top up to the NEW target — held only
+    # means bought, at-target (remaining <= 0.5) is what closes a sleeve
+    # (scaled_port: open = new target − invested).
+    state = base_state()                 # every sleeve held at the 10k target
+    state["_meta"]["capital"] = 20_000.0
+    quotes = {p["ticker"]: {"trend": "sideways", "last7d_pct": 0.0,
+                            "range_pos": 50, "last": 100.0}
+              for p in ip.PORTFOLIO}
+    out = _plan(state, quotes)
+    rows = {r["key"]: r for r in out["rows"]}
+    assert rows["SWDA"]["action"] == "buy", rows["SWDA"]
+    sw = next(e for e in out["entries"] if e["key"] == "SWDA")
+    # 28.57% x 20000 = 5714.00 new target - 2857.00 held = 2857.00 open
+    assert sw["remaining_chf"] == 2857.0, sw
+    # a sleeve already AT the new target stays closed, reason preserved
+    state["CHSPI"]["invested_chf"] = 2286.00      # 11.43% x 20000
+    out2 = _plan(state, quotes)
+    row2 = next(r for r in out2["rows"] if r["key"] == "CHSPI")
+    assert row2["action"] == "skip" and row2["reason"] == "held", row2
+    assert all(e["key"] != "CHSPI" for e in out2["entries"])
+    # held + gate WAIT is still a wait (the gate keeps its authority)
+    quotes[ticker_of("EIMI")] = {"trend": "decreasing", "last7d_pct": -2.0,
+                                 "range_pos": 40, "last": 98.0}
+    out3 = _plan(state, quotes)
+    row3 = next(r for r in out3["rows"] if r["key"] == "EIMI")
+    assert row3["action"] == "wait" and "gate WAIT" in row3["reason"], row3
+
+
 # --------------------------------------------------------------------------- #
 # Spread rule identity (ibkr_spread.py ported verbatim)                        #
 # --------------------------------------------------------------------------- #
