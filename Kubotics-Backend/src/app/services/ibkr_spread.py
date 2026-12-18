@@ -47,13 +47,32 @@ SNAP_TOL = 0.05        # |snap_last / gate_last - 1| above = another line
 # stays the absolute ceiling on top of this (never cross the book).
 MAX_ABOVE = 0.01
 
-# IBKR minimum price variation ("tick") per conid, from IBKR's own review
-# rejection: VGSA/SMALL (912229874) instruction 4.2572 -> "price does not
-# match min variation of 0.0005" (Vincent 2026-11-30). A BUY limit is
-# FLOORED to the grid — never up (never over the target, never crosses the
-# ask). Conids not listed keep the historical round(..., 4): their ticks
-# were never reported as a mismatch, so nothing changes for them.
-TICK_BY_CONID = {"912229874": 0.0005}
+# IBKR minimum price variation ("tick") per conid. Two rejections from
+# IBKR itself:
+#   * VGSA/SMALL (912229874) 4.2572 -> "price does not match min variation
+#     of 0.0005" (Vincent 2026-11-30);
+#   * CSBGC7/GOVB (32412936) 73.145 -> "does not meet variation
+#     requirements" (Vincent 2026-12-18). Its whole price history sits on a
+#     0.002 grid: 3y of SIX daily closes (751) plus H/L/O (2253) contain
+#     404 three-decimal prices and ZERO odd thousandths, never a 4th
+#     decimal — so the 50/50 midpoint 73.145 was off-grid by one unit.
+# The remaining sleeves are read off their own 1y Yahoo daily closes (the
+# grid that accepts every observed price, so a floor can never land off the
+# venue's grid):
+#   SWDA/IWDC/CHSPI 2dp only                    -> 0.01
+#   EIMI/VAGX       odd thousandths present     -> 0.001
+#   CORC/CORPB      odd ten-thousandths present -> 0.0001
+# A BUY limit is FLOORED to the grid — never up (never over the target,
+# never crosses the ask). Conids not listed keep the historical
+# round(..., 4).
+TICK_BY_CONID = {"912229874": 0.0005,   # SMALL / VGSA.DE (IBKR rejection)
+                 "32412936": 0.002,     # GOVB / CSBGC7.SW (IBKR rejection)
+                 "78999785": 0.01,      # SWDA.SW
+                 "118059437": 0.01,     # IWDC.SW
+                 "150029461": 0.01,     # CHSPI.SW
+                 "153454131": 0.001,    # EIMI.SW
+                 "514454916": 0.001,    # VAGX.SW
+                 "370359661": 0.0001}   # CORPB / CORC.SW
 
 
 def snap_tick(limit, conid):

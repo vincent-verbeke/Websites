@@ -418,13 +418,23 @@ def test_spread_rule_no_gate_price_is_zero():
 def test_snap_tick_ibkr_min_price_variation():
     """BUY limits floor to the contract's min price variation (IBKR refused
     the staged VSML instruction 4.2572: 'price does not match min variation
-    of 0.0005', Vincent 2026-11-30). Floor, never up; unknown conid = the
-    legacy 4dp price, byte-identical with the dev runner."""
+    of 0.0005', Vincent 2026-11-30; and the GOVB/CSBGC7 instruction 73.145:
+    'does not meet variation requirements', Vincent 2026-12-18 — CSBGC7
+    prints a 0.002 grid, 404 three-decimal closes with no odd thousandths).
+    Floor, never up; unknown conid = the legacy 4dp price, byte-identical
+    with the dev runner."""
     assert ip.snap_tick(4.2572, "912229874") == 4.257
     assert ip.snap_tick(4.257, "912229874") == 4.257
     assert ip.snap_tick(4.25749, "912229874") == 4.257
     assert ip.snap_tick(4.2579, 912229874) == 4.2575
-    assert ip.snap_tick(145.4555, "78999785") == 145.4555
+    # CSBGC7/GOVB: 73.145 (50/50 midpoint) is off the 0.002 grid -> 73.144
+    assert ip.snap_tick(73.145, "32412936") == 73.144
+    assert ip.snap_tick(73.144, "32412936") == 73.144
+    assert ip.snap_tick(73.146, "32412936") == 73.146
+    # SWDA prints 2dp only -> a 3dp midpoint floors to the cent
+    assert ip.snap_tick(145.4555, "78999785") == 145.45
+    # unknown conid keeps the legacy 4dp price
+    assert ip.snap_tick(145.4555, "999999999") == 145.4555
     assert ip.snap_tick(0.0, "912229874") == 0.0
 
 
@@ -646,6 +656,34 @@ def test_reconcile_runs_even_with_empty_plan(env):
     assert res["state_after"]["IWDC"]["status"] == "held"
     assert res["state_after"]["_meta"]["last_fill_push"] == FROZEN_STAMP
     assert env.mcp.creates == []
+
+
+def test_reconcile_rebooks_held_sleeve_on_material_gap(env):
+    """A held sleeve whose live cost basis is >2% OVER the recorded
+    invested is an UNBOOKED TOP-UP fill (the sleeve was topped up while
+    already 'held'): re-book it, otherwise the next run sizes ANOTHER
+    top-up on the stale basis — the 2026-12-18 finding (GOVB/CORPB/VAGX
+    at 150-200% of target; EIMI + SMALL queued for a second over-buy).
+    The original buy record survives, and a ~1% average_price drift does
+    NOT re-book (asserted by test_reconcile_books_fill_and_blocks_…)."""
+    state = base_state(CHSPI={"status": "held", "invested_chf": 1158.71,
+                              "buy": {"price": 173.98,
+                                      "date": "2026-10-22",
+                                      "chf": 1158.71}})
+    seed(env, state)
+    env.mcp.positions = {"positions": [
+        {"contract_id": 150029461, "position": 13.32,
+         "average_price": 175.90, "currency": "CHF"}]}
+    res = run(ip.run_daily_plan(dry_run=False, send_whatsapp=False))
+
+    ch = res["state_after"]["CHSPI"]
+    assert ch["status"] == "held"
+    assert ch["invested_chf"] == round(13.32 * 175.90, 2)   # 2342.99
+    assert ch["buy"] == {"price": 173.98, "date": "2026-10-22",
+                         "chf": 1158.71}                     # record kept
+    # now over the 1143 target -> nothing sized on the stale basis
+    assert env.mcp.creates == []
+    assert any("cost basis re-booked" in n for n in res["notes"])
 
 
 # --------------------------------------------------------------------------- #

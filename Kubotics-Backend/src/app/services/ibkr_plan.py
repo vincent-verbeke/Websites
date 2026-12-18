@@ -641,7 +641,7 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                  for key, p in port.items() if key in SLEEVE_CONID]
         for key, s, p in recon:
             conid, _exch = SLEEVE_CONID.get(key, (None, None))
-            if not conid or str(conid) not in mcp_pos or s.get("status") == "held":
+            if not conid or str(conid) not in mcp_pos:
                 continue
             r = mcp_pos[str(conid)]
             qty = float(r.get("position") or 0)
@@ -659,6 +659,25 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                 continue
             notional = round(qty * avg * fx, 2)
             prev = s.get("status", "not_bought")
+            if prev == "held":
+                # HELD keeps its ORIGINAL buy record (date/price), but the
+                # cost basis must track the account — parity with
+                # daily_invest: since the 2026-12-17 capital-raise change a
+                # held sleeve gets topped up, and a fill landing while it was
+                # still 'held' was never booked -> invested went stale -> the
+                # next run sized ANOTHER top-up on that stale basis
+                # (over-target buys). IBKR's average_price drifts ~1% off the
+                # recorded buy (fees/FX), so only a MATERIAL gap (>2%,
+                # upward only) means an unbooked fill.
+                recorded = float(s.get("invested_chf") or 0.0)
+                if recorded <= 0 or notional <= recorded * 1.02:
+                    continue
+                s["invested_chf"] = notional
+                state.setdefault("_meta", {})["last_fill_push"] = stamp
+                fill_msgs.append(
+                    f"{key} cost basis re-booked CHF {recorded:.2f} -> "
+                    f"{notional:.2f} ({qty:g} @ {avg:g}) — no instruction")
+                continue
             s["status"] = "held"
             s["invested_chf"] = notional
             s["buy"] = {"price": round(avg, 4), "date": day, "chf": notional}
