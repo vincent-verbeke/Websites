@@ -957,8 +957,9 @@ export class ItBusinessProcessAutomationPageComponent implements OnInit {
   }
 
   private trackGtag(eventName: AnalyticsEventName, params: AnalyticsParams): void {
+    // track() dual-writes (dataLayer for GTM + gtag for GA4) since the
+    // 2026-12-26 GA4 fix — a second gtagForward here would double-count.
     this.analytics.track(eventName, params);
-    this.analytics.gtagForward(eventName, params);
   }
 
   onCtaClick(event: Event, ctaId: string, ctaLocation: string, targetId: string): void {

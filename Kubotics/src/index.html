@@ -75,9 +75,14 @@
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-0H34P5Y9WX"></script>
   <script>
     gtag('js', new Date());
+    // send_page_view:false — the SPA owns page_view (AnalyticsService.pageView
+    // fires exactly one per URL, initial load included). Without this the
+    // config auto-sends only the first load and every client-side route
+    // change is invisible in GA4 (fixed 2026-12-26).
     gtag('config', 'G-0H34P5Y9WX', {
       'anonymize_ip': true,
-      'cookie_flags': 'SameSite=None;Secure'
+      'cookie_flags': 'SameSite=None;Secure',
+      'send_page_view': false
     });
     // Google Ads global site tag (Google Ads e-mail 2026-11-20 18:45):
     // gtag.js is already loaded from the GA4 tag above, so per Google's

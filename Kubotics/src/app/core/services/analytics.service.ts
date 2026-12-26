@@ -24,6 +24,17 @@ import { filter } from 'rxjs';
  *    (gtag() == dataLayer.push(arguments)) — this service deliberately has
  *    NO consent methods (analysis §4: no second consent system).
  *
+ * GA4 vs GTM dual-write (fix 2026-12-26, GA4 issues investigation):
+ *  `gtag.js` does NOT read `{event: "x", ...}` dataLayer objects — that is
+ *  GTM's language. Everything pushed only to the dataLayer was therefore
+ *  invisible to GA4 (verified: `generate_lead` = 0 events all-time while
+ *  `qualify_lead` = 10; SPA route `page_view`s never arrived). So `track()`
+ *  and `pageView()` now push the canonical object AND forward it to gtag.
+ *  index.html configures GA4 with `send_page_view:false`, so `pageView()`
+ *  is the single source of page_views (no double count on first load).
+ *  `gtagForward()` stays as the explicit bridge for call sites that skip
+ *  `track()`.
+ *
  * Legacy direct gtag calls in business components stay until Phase 3 evidence
  * (analysis §3/§5 deliverable 6); `gtagForward()` is the one-line bridge for
  * the deferred call-site migration (dual-write: gtag for GA4 today, canonical
@@ -78,7 +89,9 @@ export class AnalyticsService {
 
   /**
    * Push one canonical event: `{event, ...params}` (+ `event_id` for
-   * conversion events when the caller did not supply one).
+   * conversion events when the caller did not supply one) AND forward the
+   * same payload to gtag so GA4 actually receives it (see dual-write note
+   * in the class doc — dataLayer objects alone never reach GA4).
    */
   track(name: AnalyticsEventName, params?: AnalyticsParams): void {
     if (typeof window === 'undefined') return; // SSR/prerender: no-op
@@ -87,11 +100,17 @@ export class AnalyticsService {
       payload['event_id'] = newEventId();
     }
     this.push(payload);
+    const { event: _event, ...gtagParams } = payload;
+    this.gtagForward(name, gtagParams);
   }
 
   /**
    * SPA page_view. Exactly one push per URL: consecutive NavigationEnds with
    * the same target (guards, redirects back) dedupe on URL.
+   *
+   * Sends to GA4 as well as the dataLayer: index.html sets
+   * `gtag('config', …, {send_page_view:false})`, so this is the ONLY
+   * page_view sender — first load and every client-side route change alike.
    */
   pageView(url?: string, title?: string): void {
     if (typeof window === 'undefined') return;
@@ -102,10 +121,15 @@ export class AnalyticsService {
     const location = path.startsWith('http')
       ? path
       : win.location.origin + path;
+    const pageTitle = title ?? document.title;
     this.push({
       event: 'page_view',
       page_location: location,
-      page_title: title ?? document.title,
+      page_title: pageTitle,
+    });
+    this.gtagForward('page_view', {
+      page_location: location,
+      page_title: pageTitle,
     });
   }
 

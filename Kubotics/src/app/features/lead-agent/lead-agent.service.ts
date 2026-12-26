@@ -909,7 +909,10 @@ export class LeadAgentService {
         company: data.company
       }));
 
-      // Trigger GA4 & Google Ads Conversion for Qualified Scheduled Meeting
+      // Trigger GA4 & Google Ads Conversion for Qualified Scheduled Meeting.
+      // analytics.track() dual-writes (dataLayer + gtag) since 2026-12-26, so
+      // the old explicit gtag('event','schedule_appointment') here was removed
+      // — it would have counted every booking twice in GA4.
       this.analytics.track('schedule_appointment', {
         event_category: 'Engagement',
         event_label: data.topic || 'Discovery Call',
@@ -918,12 +921,6 @@ export class LeadAgentService {
       });
       if (typeof window !== 'undefined' && (window as any).gtag) {
         try {
-          (window as any).gtag('event', 'schedule_appointment', {
-            'event_category': 'Engagement',
-            'event_label': data.topic || 'Discovery Call',
-            'value': 250.0,
-            'currency': 'CHF'
-          });
           (window as any).gtag('event', 'ads_conversion_MEETING_SCHEDULED', {
             'value': 250.0,
             'currency': 'CHF'

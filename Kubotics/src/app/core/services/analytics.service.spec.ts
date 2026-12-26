@@ -77,6 +77,49 @@ describe('AnalyticsService', () => {
     expect(() => svc.gtagForward('qualify_lead')).not.toThrow();
   });
 
+  // GA4 fix 2026-12-26: gtag.js never reads {event:...} dataLayer objects,
+  // so every track()/pageView() must ALSO go out as a gtag event.
+  it('track() dual-writes to gtag without the dataLayer `event` key', () => {
+    const calls: unknown[][] = [];
+    win.gtag = (...args: unknown[]) => calls.push(args);
+
+    svc.track('cta_click', { button: 'hero' });
+    expect(entries()[0]).toEqual({ event: 'cta_click', button: 'hero' });
+    expect(calls).toEqual([['event', 'cta_click', { button: 'hero' }]]);
+  });
+
+  it('track() forwards the generated event_id so GA4 conversions dedupe', () => {
+    const calls: unknown[][] = [];
+    win.gtag = (...args: unknown[]) => calls.push(args);
+
+    svc.track('generate_lead', { form: 'contact' });
+    const sent = calls[0] as [string, string, Record<string, unknown>];
+    expect(sent[0]).toBe('event');
+    expect(sent[1]).toBe('generate_lead');
+    expect(sent[2]['form']).toBe('contact');
+    expect(sent[2]['event']).toBeUndefined(); // never re-sent as a param
+    expect(String(sent[2]['event_id']).length).toBeGreaterThan(10);
+    expect(entries()[0]['event_id']).toBe(sent[2]['event_id']);
+  });
+
+  it('pageView() sends ONE gtag page_view per URL (SPA routes included)', () => {
+    const calls: unknown[][] = [];
+    win.gtag = (...args: unknown[]) => calls.push(args);
+
+    svc.pageView('/automation/it-business-process-automation');
+    svc.pageView('/automation/it-business-process-automation'); // dedupe
+    svc.pageView('/');
+
+    expect(calls.length).toBe(2);
+    expect(calls[0][0]).toBe('event');
+    expect(calls[0][1]).toBe('page_view');
+    expect(String((calls[0][2] as Record<string, unknown>)['page_location']))
+      .toContain('/automation/it-business-process-automation');
+    expect((calls[0][2] as Record<string, unknown>)['event']).toBeUndefined();
+    expect(String((calls[1][2] as Record<string, unknown>)['page_location']))
+      .toContain('/');
+  });
+
   it('trackAdsConversion sends the Google Ads event snippet (default send_to)', () => {
     const calls: unknown[][] = [];
     win.gtag = (...args: unknown[]) => calls.push(args);
