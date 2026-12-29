@@ -55,6 +55,22 @@ mirrors the proven `~/.local/bin/ibkr_mcp.py` helper exactly:
 5. **Failure contract:** `SystemExit("refresh failed: {http_status}")`. Every
    caller catches it: `merged()` (falls back to cache), the poll loop (logs and
    continues), and `POST /api/v1/ibkr/mcp/refresh` (maps to HTTP 502).
+6. **Lost-response rotation safety (2026-12-29):** the token POST uses
+   `TOKEN_TIMEOUT_S = 120` (IBKR was slow during their incident) and a
+   `status == 0` (request sent, no response — rotation in doubt) triggers ONE
+   immediate in-lock retry (`RETRY_DELAY_S`): if the first attempt never
+   reached IBKR the retry saves the family; if it did rotate, the new refresh
+   token was lost with the response and a retry cannot make that worse.
+7. **Backoff after a dead token:** `REFRESH_BACKOFF_AFTER = 3` consecutive
+   failures pause non-force refreshes for `REFRESH_BACKOFF_S = 900` without
+   touching the network (60 s hammering only adds rate-limit noise);
+   `force=True` (operator `POST /mcp/refresh`) bypasses the pause.
+8. **One-tap re-auth recovery:** the first terminal `HTTP 400` (stored refresh
+   token rejected — only a phone re-auth can recover) schedules ONE WhatsApp
+   alert to the operator with a freshly minted 10-minute authorize URL. Any
+   successful token save (rotation or `/auth/callback`) clears the state;
+   `GET /auth/status` surfaces it as `reauth_required` / `refresh_error` /
+   `refresh_failures` (status only, never token values).
 
 ---
 
