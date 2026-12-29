@@ -61,6 +61,17 @@ PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "kubotics-backend-ibkr", "version": "1.0"}
 
 FRESH_MARGIN_S = 45  # reuse an access token with more than this left (2026-11-13 fix)
+# Rotation robustness (2026-12-29 root-cause fix): the 2026-12-29 outage began
+# with a ReadTimeout on the token endpoint during an IBKR incident (503 storm)
+# — the rotation response was lost, the stored single-use refresh token was
+# left consumed, and every later attempt got HTTP 400 (family dead -> re-auth).
+# A longer token timeout + one in-lock retry on "no response" shrink that
+# window; after repeated terminal rejections we stop hammering IBKR (backoff)
+# and push ONE WhatsApp re-auth link instead of failing silently for hours.
+TOKEN_TIMEOUT_S = 120  # token-endpoint POST timeout (rotation must survive slow IBKR)
+RETRY_DELAY_S = 2  # pause before the in-lock retry after "no response"
+REFRESH_BACKOFF_AFTER = 3  # consecutive failures before attempts pause
+REFRESH_BACKOFF_S = 900  # pause length (force=True still bypasses)
 BURST_EVERY_S = 60  # one read-only burst per minute (dev-PC feed parity)
 BURST_CACHE_MAX_AGE_S = 900  # fall back to the last good burst for up to 15 min
 STATE_TTL_S = 600  # pending phone re-auth (PKCE state) TTL, ~10 min, single use
@@ -133,6 +144,30 @@ _terminal_instruction = (
 # Process-local burst cache + refresher lock (see _refresh_lock below).
 _last_burst: dict | None = None
 _last_burst_ok_at: float = 0.0
+
+# Process-local refresh health (diagnostics surfaced by GET /auth/status;
+# never contains token values). Reset by every successful token save — a
+# completed re-auth (exchange_code -> save_tokens) clears the dead state.
+_refresh_fail_count = 0
+_refresh_error: str | None = None  # "400" / "0" (token-endpoint outcome)
+_refresh_error_at: float | None = None
+_reauth_alerted = False
+
+
+def _reset_refresh_state() -> None:
+    """Clear the failure/alert bookkeeping (tests + successful saves)."""
+    global _refresh_fail_count, _refresh_error, _refresh_error_at, _reauth_alerted
+    _refresh_fail_count = 0
+    _refresh_error = None
+    _refresh_error_at = None
+    _reauth_alerted = False
+
+
+def _record_refresh_failure(status: str) -> None:
+    global _refresh_fail_count, _refresh_error, _refresh_error_at
+    _refresh_fail_count += 1
+    _refresh_error = status
+    _refresh_error_at = time.time()
 _refresh_lock_obj: asyncio.Lock | None = None
 _refresh_lock_loop: asyncio.AbstractEventLoop | None = None
 
@@ -205,7 +240,10 @@ async def save_tokens(db, tok: dict) -> dict:
 
     Mirrors the helper's atomic file replace: readers see either the old or the
     new token, never a half-written state. Never logs any token value.
+    Any successful save (rotation OR re-auth callback) clears the refresh
+    failure state — the stored authorization is valid again.
     """
+    _reset_refresh_state()
     now = _now()
     expires_at = None
     expires_in = tok.get("expires_in")
@@ -368,10 +406,20 @@ async def refresh(force: bool = False, db=None) -> dict:
         consumed refresh token (never race the rotation!),
       * a token with more than FRESH_MARGIN_S left is reused untouched,
       * force=True skips the freshness shortcut (caller saw a 401),
+      * after REFRESH_BACKOFF_AFTER consecutive failures, non-force calls pause
+        REFRESH_BACKOFF_S without touching the network (the stored token is
+        dead — hammering IBKR every 60 s only adds rate-limit noise);
       * failure raises SystemExit("refresh failed: {status}") — callers must
         catch it (merged()/poll loop/endpoints do).
     """
     async with _refresh_lock():
+        if (
+            not force
+            and _refresh_fail_count >= REFRESH_BACKOFF_AFTER
+            and _refresh_error_at is not None
+            and time.time() - _refresh_error_at < REFRESH_BACKOFF_S
+        ):
+            raise SystemExit(f"refresh failed: {_refresh_error} (backoff)")
         if db is not None:
             return await _refresh_locked(force, db)
         async with AsyncSessionLocal() as own_db:
@@ -379,29 +427,83 @@ async def refresh(force: bool = False, db=None) -> dict:
 
 
 async def _refresh_locked(force: bool, db) -> dict:
+    global _reauth_alerted  # flipped once when a dead token schedules the alert
     tokens = await load_tokens(db)
     if not tokens or not tokens.get("refresh_token"):
         raise SystemExit("refresh failed: no refresh token stored (re-auth required)")
     if not force and tokens.get("access_token") and tokens.get("expires_at") \
             and _remaining_s(tokens) > FRESH_MARGIN_S:
         return tokens  # still valid: no rotation needed
-    status, body = await _post_form(
-        TOKEN_URL,
-        {
-            "grant_type": "refresh_token",
-            "refresh_token": tokens.get("refresh_token") or "",
-            "client_id": settings.IBKR_MCP_CLIENT_ID,
-            "resource": EP,
-        },
-    )
+    payload = {
+        "grant_type": "refresh_token",
+        "refresh_token": tokens.get("refresh_token") or "",
+        "client_id": settings.IBKR_MCP_CLIENT_ID,
+        "resource": EP,
+    }
+    status, body = await _post_form(TOKEN_URL, payload, timeout=TOKEN_TIMEOUT_S)
+    if status == 0:
+        # Rotation in doubt: the request may have reached IBKR (which would
+        # have consumed the stored single-use RT) even though no response
+        # arrived. One immediate retry inside the lock: if the first attempt
+        # never reached IBKR this saves the family; if it DID rotate, the new
+        # RT was lost with the response and the stored one is already dead —
+        # retrying cannot make that worse (2026-12-29 outage root cause).
+        logger.warning("[ibkr-mcp] token endpoint unreachable — rotation in doubt, retrying once")
+        await asyncio.sleep(RETRY_DELAY_S)
+        status, body = await _post_form(TOKEN_URL, payload, timeout=TOKEN_TIMEOUT_S)
     tok = body if isinstance(body, dict) else {}
     if status == 200 and tok.get("access_token"):
         if "refresh_token" not in tok:
             tok["refresh_token"] = tokens.get("refresh_token")
-        return await save_tokens(db, tok)
+        return await save_tokens(db, tok)  # save clears failure state
     # Never include response bodies here — status only (no token leakage).
     logger.warning("[ibkr-mcp] token refresh rejected: HTTP %s", status)
+    _record_refresh_failure(str(status))
+    if status == 400 and not _reauth_alerted and auth_ready():
+        # Terminal: IBKR rejected the stored refresh token — only a phone
+        # re-auth can recover. ONE WhatsApp push with a fresh link (created
+        # and sent as a task so the feed loop never blocks on messaging).
+        # Flag set HERE, before the task runs, so two quick failures can
+        # never double-schedule the alert.
+        _reauth_alerted = True
+        asyncio.create_task(_alert_reauth_once())
     raise SystemExit(f"refresh failed: {status}")
+
+
+async def _alert_reauth_once() -> None:
+    """One-shot WhatsApp alert with a fresh 10-minute phone re-auth link.
+
+    Alerting must never break refresh: every failure is logged and swallowed.
+    Deduplicated per dead-token state by _reauth_alerted (reset on save).
+    """
+    global _reauth_alerted
+    if _reauth_alerted:
+        return
+    _reauth_alerted = True
+    try:
+        async with AsyncSessionLocal() as db:
+            _state, authorize_url = await create_auth_state(db)
+        from app.services.whatsapp_service import whatsapp_service  # local: cycle-safe
+
+        recipient = next(
+            (s.strip() for s in settings.NEEDLE_OPERATOR_SENDERS.split(",") if s.strip()),
+            None,
+        )
+        if not recipient:
+            logger.warning("[ibkr-mcp] re-auth alert: no operator recipient configured")
+            return
+        text = (
+            "🔴 IBKR MCP feed: IBKR rejected our refresh token (re-auth required). "
+            "Tap to reconnect (valid 10 min): " + authorize_url
+        )
+        ok, wamid, _raw = await whatsapp_service.send_text_message(recipient, text)
+        logger.info(
+            "[ibkr-mcp] re-auth alert whatsapp -> %s (%s)",
+            "sent" if ok else "FAILED",
+            wamid or "no-wamid",
+        )
+    except Exception as exc:  # noqa: BLE001 — alerting must never kill refresh
+        logger.warning("[ibkr-mcp] re-alert failed: %s", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +628,12 @@ async def auth_status(db) -> dict:
         "fresh": fresh,
         "last_refresh_at": last.isoformat() if last else None,
         "redirect_uri": settings.IBKR_MCP_REDIRECT_URI or None,
+        # refresh health (2026-12-29): "400" = stored refresh token rejected
+        # (phone re-auth required, one WhatsApp alert is sent once), "0" =
+        # token endpoint unreachable (rotation retried in-lock).
+        "reauth_required": _refresh_error == "400",
+        "refresh_error": _refresh_error,
+        "refresh_failures": _refresh_fail_count,
     }
 
 
@@ -663,7 +771,13 @@ async def call_tool(name: str, args: dict | None, tok: str, sid: str | None) -> 
         # text first: callers (delete 404 mapping) need the MCP error detail.
         # Truncated, and it never carries token material (server tool error).
         raise RuntimeError(f"{name} isError: {txt[:300]}")
-    return json.loads(txt)
+    parsed = json.loads(txt)
+    if not isinstance(parsed, dict):
+        # IBKR 5xx/error bodies can decode to a plain string (2026-12-29:
+        # "'str' object has no attribute 'get'" during their 503 incident).
+        # Raise cleanly so merged()/burst fall back instead of crashing.
+        raise RuntimeError(f"{name}: non-object MCP payload ({type(parsed).__name__})")
+    return parsed
 
 
 # ---------------------------------------------------------------------------

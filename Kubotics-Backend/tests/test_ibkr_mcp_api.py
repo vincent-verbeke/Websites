@@ -55,6 +55,19 @@ def _clean_burst_cache(monkeypatch):
     monkeypatch.setattr(ib, "_last_burst_ok_at", 0.0, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _refresh_state(monkeypatch):
+    """Fresh refresh-health state per test; the WhatsApp re-auth alert is
+    recorded locally instead of sent (no real DB session, no Meta API)."""
+    ib._reset_refresh_state()
+    monkeypatch.setattr(ib, "RETRY_DELAY_S", 0)
+
+    async def _record_alert():
+        pass
+
+    monkeypatch.setattr(ib, "_alert_reauth_once", _record_alert)
+
+
 # --------------------------------------------------------------------------- #
 # Disabled by default: everything inert, nothing polls                         #
 # --------------------------------------------------------------------------- #
@@ -398,7 +411,8 @@ def test_auth_status_reports_redirect_configured(client, feed_only):
     assert body["redirect_configured"] is False  # feed-only deployment
     # rest of the payload unchanged
     assert set(body) == {"configured", "redirect_configured", "authorized",
-                         "fresh", "last_refresh_at", "redirect_uri"}
+                         "fresh", "last_refresh_at", "redirect_uri",
+                         "reauth_required", "refresh_error", "refresh_failures"}
 
 
 def test_auth_status_redirect_configured_true_when_ready(client, configured):

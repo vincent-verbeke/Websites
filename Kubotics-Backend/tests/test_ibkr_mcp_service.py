@@ -33,6 +33,21 @@ def _clean_burst_cache(monkeypatch):
     monkeypatch.setattr(ib, "_last_burst_ok_at", 0.0, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _refresh_state(monkeypatch):
+    """Fresh refresh-health state; the WhatsApp re-auth alert never sends
+    (records into a local list a test can inspect) — no real DB, no Meta API."""
+    ib._reset_refresh_state()
+    monkeypatch.setattr(ib, "RETRY_DELAY_S", 0)
+    scheduled: list[int] = []
+
+    async def _record_alert():
+        scheduled.append(1)
+
+    monkeypatch.setattr(ib, "_alert_reauth_once", _record_alert)
+    yield scheduled
+
+
 # --------------------------------------------------------------------------- #
 # refresh() — the 2026-11-13 family-revocation fix, ported contract-for-contract #
 # --------------------------------------------------------------------------- #
@@ -140,6 +155,149 @@ def test_refresh_without_stored_token_fails_with_systemexit():
     with pytest.raises(SystemExit) as excinfo:
         run(ib.refresh(db=db))
     assert "re-auth" in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------- #
+# Rotation robustness + re-auth recovery (2026-12-29 root-cause fix)           #
+# --------------------------------------------------------------------------- #
+def test_token_endpoint_timeout_retries_once_then_succeeds(monkeypatch):
+    """A lost response (ReadTimeout -> status 0) must NOT abandon the family:
+    one immediate in-lock retry — if the first request never reached IBKR the
+    retry saves the rotation (the 2026-12-29 outage trigger)."""
+    db = FakeDb()
+    seed_tokens(db, access="AT1", refresh="RT1", expires_in=-10)
+    calls: list[int] = []
+
+    async def flaky_post(url, data, timeout=45):
+        calls.append(timeout)
+        if len(calls) == 1:
+            return 0, {}
+        return 200, {"access_token": "AT2", "refresh_token": "RT2", "expires_in": 299}
+
+    monkeypatch.setattr(ib, "_post_form", flaky_post)
+
+    tok = run(ib.refresh(db=db))
+    assert tok["access_token"] == "AT2"
+    assert db.token_row.refresh_token == "RT2"
+    assert len(calls) == 2, "unreachable token endpoint must be retried exactly once"
+    assert all(t == ib.TOKEN_TIMEOUT_S for t in calls), "rotation needs the long timeout"
+    assert ib._refresh_error is None, "a recovered rotation must clear failure state"
+
+
+def test_token_endpoint_timeout_twice_fails_and_records_state(monkeypatch):
+    db = FakeDb()
+    seed_tokens(db, access="AT1", refresh="RT1", expires_in=-10)
+    calls: list[int] = []
+
+    async def dead_post(url, data, timeout=45):
+        calls.append(1)
+        return 0, {}
+
+    monkeypatch.setattr(ib, "_post_form", dead_post)
+
+    with pytest.raises(SystemExit) as excinfo:
+        run(ib.refresh(db=db))
+    assert "refresh failed: 0" in str(excinfo.value)
+    assert len(calls) == 2, "retry-once must happen before giving up"
+    assert ib._refresh_error == "0"
+    assert ib._refresh_fail_count == 1
+
+
+def test_rejection_400_sets_reauth_state_and_alerts_once(monkeypatch, _refresh_state):
+    """HTTP 400 = stored refresh token rejected = only a phone re-auth can
+    recover: status must say so, and EXACTLY one alert may be scheduled."""
+    monkeypatch.setattr(settings, "IBKR_MCP_ENABLED", True)
+    monkeypatch.setattr(settings, "IBKR_MCP_REDIRECT_URI", REDIRECT_URI)
+    db = FakeDb()
+    seed_tokens(db, access="AT1", refresh="RT1", expires_in=-10)
+
+    async def reject_post(url, data, timeout=45):
+        return 400, {}
+
+    monkeypatch.setattr(ib, "_post_form", reject_post)
+
+    async def scenario():
+        for _ in range(2):
+            with pytest.raises(SystemExit):
+                await ib.refresh(db=db)
+        await asyncio.sleep(0)  # let the scheduled alert task run
+
+    run(scenario())
+    assert _refresh_state == [1], "dead token must schedule exactly one re-auth alert"
+
+    status = run(ib.auth_status(db))
+    assert status["reauth_required"] is True
+    assert status["refresh_error"] == "400"
+    assert status["refresh_failures"] == 2
+
+
+def test_backoff_stops_hammering_after_three_failures(monkeypatch):
+    """Once the stored token is dead, non-force calls pause without touching
+    the network (60 s hammering only adds rate-limit noise); force=True
+    (operator POST /mcp/refresh) still bypasses the pause."""
+    db = FakeDb()
+    seed_tokens(db, access="AT1", refresh="RT1", expires_in=-10)
+    calls: list[int] = []
+
+    async def reject_post(url, data, timeout=45):
+        calls.append(1)
+        return 400, {}
+
+    monkeypatch.setattr(ib, "_post_form", reject_post)
+
+    for _ in range(3):
+        with pytest.raises(SystemExit):
+            run(ib.refresh(db=db))
+    assert len(calls) == 3
+
+    with pytest.raises(SystemExit) as excinfo:
+        run(ib.refresh(db=db))  # 4th: backoff, no network
+    assert "backoff" in str(excinfo.value)
+    assert len(calls) == 3, "backoff must not touch the token endpoint"
+
+    with pytest.raises(SystemExit):
+        run(ib.refresh(force=True, db=db))  # force bypasses the pause
+    assert len(calls) == 4
+
+
+def test_successful_save_clears_reauth_state(monkeypatch):
+    """A completed re-auth (exchange -> save_tokens) or a good rotation must
+    clear the dead state so /auth/status stops reporting reauth_required."""
+    db = FakeDb()
+    seed_tokens(db, access="AT1", refresh="RT1", expires_in=-10)
+
+    async def reject_post(url, data, timeout=45):
+        return 400, {}
+
+    monkeypatch.setattr(ib, "_post_form", reject_post)
+    with pytest.raises(SystemExit):
+        run(ib.refresh(db=db))
+    assert run(ib.auth_status(db))["reauth_required"] is True
+
+    async def ok_post(url, data, timeout=45):
+        return 200, {"access_token": "AT2", "refresh_token": "RT2", "expires_in": 299}
+
+    monkeypatch.setattr(ib, "_post_form", ok_post)
+    tok = run(ib.refresh(force=True, db=db))
+    assert tok["refresh_token"] == "RT2"
+    status = run(ib.auth_status(db))
+    assert status["reauth_required"] is False
+    assert status["refresh_error"] is None
+    assert status["refresh_failures"] == 0
+
+
+def test_call_tool_non_object_payload_raises_cleanly(monkeypatch):
+    """IBKR 5xx bodies can decode to a plain string (2026-12-29: 'str' object
+    has no attribute 'get' during their 503 incident) — must raise RuntimeError
+    so burst()/merged() fall back, never an AttributeError from the mapper."""
+
+    async def fake_post_mcp(payload, tok, sid=None, timeout=45):
+        return 200, {"result": {"content": [{"text": '"oops-string-payload"'}]}}, {}
+
+    monkeypatch.setattr(ib, "_post_mcp", fake_post_mcp)
+
+    with pytest.raises(RuntimeError, match="non-object"):
+        run(ib.call_tool("get_account_summary", None, tok="T", sid=None))
 
 
 # --------------------------------------------------------------------------- #
