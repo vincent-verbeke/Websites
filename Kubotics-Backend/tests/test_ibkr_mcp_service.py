@@ -231,6 +231,50 @@ def test_rejection_400_sets_reauth_state_and_alerts_once(monkeypatch, _refresh_s
     assert status["refresh_failures"] == 2
 
 
+# Captured at import time — the autouse fixture replaces ib._alert_reauth_once
+# with a recorder for every other test in this module.
+_REAL_ALERT = ib._alert_reauth_once
+
+
+def test_real_reauth_alert_fires_even_when_flag_pre_set(monkeypatch):
+    """Regression (2026-12-29): the 400 path sets _reauth_alerted BEFORE
+    create_task (to dedup two quick failures). The task used to re-check that
+    same flag and return immediately, so the WhatsApp re-auth link could
+    NEVER be sent. The real task must send exactly once even when the flag
+    is already True — the schedule site owns dedup."""
+    import app.services.whatsapp_service as ws
+
+    monkeypatch.setattr(ib, "_alert_reauth_once", _REAL_ALERT)
+    ib._reauth_alerted = True  # exactly the state the schedule site creates
+
+    class _Ctx:
+        async def __aenter__(self):
+            return FakeDb()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    sent: list[tuple[str, str]] = []
+
+    async def fake_create(db):
+        return "st1", "https://api.ibkr.com/oauth2/authorize?state=st1"
+
+    async def fake_send(recipient, text):
+        sent.append((recipient, text))
+        return True, "wamid.1", {}
+
+    monkeypatch.setattr(ib, "AsyncSessionLocal", _Ctx)
+    monkeypatch.setattr(ib, "create_auth_state", fake_create)
+    monkeypatch.setattr(ws.whatsapp_service, "send_text_message", fake_send)
+
+    run(_REAL_ALERT())
+
+    assert len(sent) == 1, "the one-shot alert must actually send"
+    recipient, text = sent[0]
+    assert recipient == settings.NEEDLE_OPERATOR_SENDERS
+    assert "re-auth required" in text and "state=st1" in text
+
+
 def test_backoff_stops_hammering_after_three_failures(monkeypatch):
     """Once the stored token is dead, non-force calls pause without touching
     the network (60 s hammering only adds rate-limit noise); force=True

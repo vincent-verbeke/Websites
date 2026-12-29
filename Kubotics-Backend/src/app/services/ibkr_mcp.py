@@ -474,11 +474,12 @@ async def _alert_reauth_once() -> None:
     """One-shot WhatsApp alert with a fresh 10-minute phone re-auth link.
 
     Alerting must never break refresh: every failure is logged and swallowed.
-    Deduplicated per dead-token state by _reauth_alerted (reset on save).
+    Dedup happens at the SCHEDULE site (the 400 path sets _reauth_alerted
+    before create_task, so two quick failures can never double-send) — this
+    task must NOT re-check that flag or it would always return immediately
+    (bug fixed 2026-12-29: the alert could never fire).
     """
     global _reauth_alerted
-    if _reauth_alerted:
-        return
     _reauth_alerted = True
     try:
         async with AsyncSessionLocal() as db:
