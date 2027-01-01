@@ -6,7 +6,7 @@ models so ``Base.metadata.create_all`` (local DEBUG lifespan in app.main)
 always creates ``needle_inbox`` too.
 """
 from app.models.binance_executor import BinExecOrder, BinExecState
-from app.models.ibkr import IbkrMcpAuthState, IbkrMcpToken
+from app.models.ibkr import IbkrInstruction, IbkrMcpAuthState, IbkrMcpToken, IbkrPlanRun
 from app.models.lead_followup import LeadFollowup, LeadFollowupLog
 from app.models.mail_agent import MailMessage, MailWatchSender
 from app.models.needle import NeedleInbox
@@ -17,8 +17,10 @@ __all__ = [
     "BinExecOrder",
     "BinExecState",
     "DeviceSnapshotCache",
+    "IbkrInstruction",
     "IbkrMcpAuthState",
     "IbkrMcpToken",
+    "IbkrPlanRun",
     "InboundEvent",
     "LeadFollowup",
     "LeadFollowupLog",

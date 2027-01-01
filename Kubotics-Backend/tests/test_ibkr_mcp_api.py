@@ -659,6 +659,133 @@ def test_delete_instruction_mcp_failure_502(client, feed_only, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# IBKR journal — crm.ibkr_instructions / crm.ibkr_plan_runs (2027-01-01)       #
+# --------------------------------------------------------------------------- #
+def test_create_instructions_journals_every_outcome(client, feed_only, fake_db,
+                                                     monkeypatch):
+    """One row per entry, built AFTER the MCP call — created + skip reason."""
+    _mock_mcp(monkeypatch, pending=[
+        {"id": 1, "status": "active", "contract_id_ex": "265598", "side": "BUY"},
+    ])
+    resp = client.post(
+        "/api/v1/ibkr/instructions",
+        headers=ADMIN,
+        json={
+            "instructions": [
+                _entry(conid=265598),
+                _entry(conid=265599, limit_price=450.5, exchange="SMART",
+                       currency="USD"),
+            ],
+            "dedupe": True,
+            "source": "daily_invest",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    rows = fake_db.instruction_rows
+    assert [r.status for r in rows] == ["skipped_duplicate", "created"]
+    assert [r.conid for r in rows] == ["265598", "265599"]
+    assert rows[0].detail, "the skip reason is journaled too"
+    assert rows[0].instruction_id is None
+    created = rows[1]
+    assert created.source == "daily_invest"
+    assert created.side == "BUY" and created.quantity == 2.0
+    assert created.limit_price == 450.5 and created.currency == "USD"
+    assert created.exchange == "SMART"
+    assert created.instruction_id == "INS-1"
+    assert created.result == {"id": "INS-1"}       # raw MCP result kept
+
+
+def test_create_instructions_journals_per_entry_error(client, feed_only, fake_db,
+                                                       monkeypatch):
+    _mock_mcp(monkeypatch,
+              result_for={"create_order_instruction": RuntimeError("boom")})
+    resp = client.post("/api/v1/ibkr/instructions", headers=ADMIN,
+                       json={"instructions": [_entry()], "dedupe": False})
+    assert resp.status_code == 200, resp.text          # error still 200 (existing)
+    rows = fake_db.instruction_rows
+    assert len(rows) == 1 and rows[0].status == "error"
+    assert "boom" in rows[0].detail
+
+
+def test_journal_failure_never_fails_the_batch(client, feed_only, fake_db,
+                                                monkeypatch):
+    """The journal observes — a dead journal table must not fail staging."""
+    _mock_mcp(monkeypatch)
+    fake_db.fail_commits = True          # DB blip at the journal write
+    resp = client.post("/api/v1/ibkr/instructions", headers=ADMIN,
+                       json={"instructions": [_entry()], "dedupe": False})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["results"][0]["status"] == "created"
+    assert fake_db.instruction_rows == [], "nothing landed, nothing raised"
+
+
+def test_mcp_call_create_journals_row_and_reads_do_not(client, feed_only, fake_db,
+                                                       monkeypatch):
+    _mock_mcp(monkeypatch)
+    resp = client.post(
+        "/api/v1/ibkr/mcp/call",
+        headers=ADMIN,
+        json={"name": "create_order_instruction",
+              "args": {"contract_id_ex": "265598", "side": "BUY",
+                       "quantity": 2, "order_type": "LIMIT",
+                       "limit_price": 450.5}},
+    )
+    assert resp.status_code == 200, resp.text
+    rows = fake_db.instruction_rows
+    assert len(rows) == 1
+    assert rows[0].source == "api:/ibkr/mcp/call" and rows[0].status == "created"
+    assert rows[0].conid == "265598" and rows[0].limit_price == 450.5
+    assert rows[0].instruction_id == "INS-1"
+
+    # a read through the same proxy leaves NO row (journal = money path only)
+    resp = client.post("/api/v1/ibkr/mcp/call", headers=ADMIN,
+                       json={"name": "get_account_positions", "args": {}})
+    assert resp.status_code == 200, resp.text
+    assert fake_db.instruction_rows == rows
+
+
+def test_mcp_call_error_journals_row_but_rejected_names_never_do(
+        client, feed_only, fake_db, monkeypatch):
+    _mock_mcp(monkeypatch,
+              result_for={"create_order_instruction": RuntimeError("create boom")})
+    resp = client.post("/api/v1/ibkr/mcp/call", headers=ADMIN,
+                       json={"name": "create_order_instruction",
+                             "args": {"contract_id_ex": "265598", "side": "BUY",
+                                      "quantity": 2}})
+    assert resp.status_code == 502
+    assert [r.status for r in fake_db.instruction_rows] == ["error"]
+
+    # submit stays unreachable — rejected BEFORE the network, so no journal row
+    resp = client.post("/api/v1/ibkr/mcp/call", headers=ADMIN,
+                       json={"name": "submit_order", "args": {}})
+    assert resp.status_code == 400
+    assert [r.status for r in fake_db.instruction_rows] == ["error"]
+
+
+def test_delete_instruction_journals_deleted_row(client, feed_only, fake_db,
+                                                  monkeypatch):
+    _mock_mcp(monkeypatch, result_for={"delete_order_instruction": {"ok": True}})
+    resp = client.delete("/api/v1/ibkr/instructions/INS-77", headers=ADMIN)
+    assert resp.status_code == 200, resp.text
+    rows = fake_db.instruction_rows
+    assert len(rows) == 1
+    assert rows[0].status == "deleted"
+    assert rows[0].instruction_id == "INS-77"   # falls back to the args id
+    assert rows[0].source == "api:/ibkr/mcp/call"
+
+
+def test_delete_not_found_journals_error_row(client, feed_only, fake_db,
+                                              monkeypatch):
+    _mock_mcp(monkeypatch,
+              result_for={"delete_order_instruction": {"error": "instruction not found"}})
+    resp = client.delete("/api/v1/ibkr/instructions/INS-404", headers=ADMIN)
+    assert resp.status_code == 404
+    rows = fake_db.instruction_rows
+    assert len(rows) == 1 and rows[0].status == "error"
+    assert rows[0].instruction_id == "INS-404"
+
+
+# --------------------------------------------------------------------------- #
 # POST /api/v1/ibkr/mcp/call — generic READ proxy                              #
 # --------------------------------------------------------------------------- #
 def test_mcp_call_read_allowed(client, feed_only, monkeypatch):

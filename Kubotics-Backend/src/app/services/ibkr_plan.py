@@ -77,7 +77,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.tasks import DeviceSnapshotCache
-from app.services import ibkr_mcp
+from app.services import ibkr_journal, ibkr_mcp
 from app.services.ibkr_spread import MAX_ABOVE, limit_from, snap_tick
 from app.services.whatsapp_service import whatsapp_service
 
@@ -558,6 +558,29 @@ def build_whatsapp_text(instr_msgs: list, fill_msgs: list, skipped: list) -> str
 
 
 # ---------------------------------------------------------------- run ------
+async def _journal_run(*, day: str, dry_run: bool, ok: bool, capital: float,
+                       result: dict, staged: list | None = None) -> None:
+    """Journal one plan run (``ibkr_plan_runs`` + its MCP create attempts).
+
+    Doubly fail-soft: ``ibkr_journal.record`` never raises AND the session
+    open itself can fail while the DB is down — either way the run's result
+    and return are untouched (the journal observes the money path, it never
+    blocks it). A failed run is journaled too (mode + ok=False + its notes),
+    so the table is the complete history, not just the happy path.
+    """
+    try:
+        async with AsyncSessionLocal() as db:
+            await ibkr_journal.record(
+                db,
+                run=ibkr_journal.run_row(
+                    day=day, mode="dry" if dry_run else "live", ok=ok,
+                    capital=capital, result=result),
+                instructions=staged or [],
+            )
+    except Exception as e:  # noqa: BLE001 — journal never fails the run
+        logger.warning("[ibkr-plan] run journal failed (%s)", type(e).__name__)
+
+
 async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
     """One full run. Returns (result dict, ok) — ok drives the scheduler
     marker (state loaded AND the MCP read stage succeeded)."""
@@ -565,14 +588,18 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
     day, stamp = _day(now), _stamp(now)
     notes: list[str] = []
     instructions: list[dict] = []
+    staged: list = []  # ibkr_instructions journal rows for MCP create attempts
 
     # --- 1) plan state from the cloud row (never invented) ------------------
     async with AsyncSessionLocal() as db:
         state = await load_state(db)
     if state is None:
         notes.append(STATE_MISSING_NOTE)
-        return ({"date": day, "rows": [], "entries": [], "state_after": None,
-                 "notes": notes, "instructions": [], "whatsapp": False}), False
+        result = {"date": day, "rows": [], "entries": [], "state_after": None,
+                  "notes": notes, "instructions": [], "whatsapp": False}
+        await _journal_run(day=day, dry_run=dry_run, ok=False,
+                           capital=0.0, result=result)
+        return result, False
 
     # --- 2) gates (Yahoo, fail-soft per sleeve) + plan candidates ------------
     capital = float((state.get("_meta") or {}).get("capital") or CAPITAL_TEST)
@@ -832,6 +859,9 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                 except SystemExit as e:
                     instructions.append({"index": entry_idx[key], "status": "error",
                                          "detail": str(e)[:200]})
+                    staged.append(ibkr_journal.instruction_row(
+                        source="cloud-plan", args=args, status="error",
+                        detail=str(e)[:200]))
                     notes.append(f"mcp refresh failed — instructions NOT created ({e})")
                     for rest in pending_create:
                         instructions.append(
@@ -842,6 +872,9 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                     instructions.append(
                         {"index": entry_idx[key], "status": "error",
                          "detail": f"{type(e).__name__}: {e}"[:200]})
+                    staged.append(ibkr_journal.instruction_row(
+                        source="cloud-plan", args=args, status="error",
+                        detail=f"{type(e).__name__}: {e}"[:200]))
                     notes.append(f"{key}: create failed ({type(e).__name__}) — "
                                  f"instructions NOT created")
                     continue
@@ -858,6 +891,10 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
                 if iid:
                     entry_out["instruction_id"] = iid
                 instructions.append(entry_out)
+                staged.append(ibkr_journal.instruction_row(
+                    source="cloud-plan", args=args, status="created",
+                    instruction_id=iid or None, detail=rule,
+                    result=res if isinstance(res, dict) else {}))
 
         if instr_msgs or fill_msgs:
             state.setdefault("_meta", {})["last_order_push"] = stamp
@@ -908,9 +945,12 @@ async def _run(*, dry_run: bool, send_whatsapp: bool) -> tuple[dict, bool]:
     ok = mcp_ok
     # deterministic output: one record per plan entry, ordered by entry index
     instructions.sort(key=lambda d: d["index"])
-    return ({"date": day, "rows": rows, "entries": entries,
-             "state_after": state, "notes": notes,
-             "instructions": instructions, "whatsapp": whatsapp}), ok
+    result = {"date": day, "rows": rows, "entries": entries,
+              "state_after": state, "notes": notes,
+              "instructions": instructions, "whatsapp": whatsapp}
+    await _journal_run(day=day, dry_run=dry_run, ok=ok,
+                       capital=capital, result=result, staged=staged)
+    return result, ok
 
 
 async def run_daily_plan(*, dry_run: bool, send_whatsapp: bool) -> dict:

@@ -1198,6 +1198,90 @@ def test_plan_status_marker_passthrough(client, env):
     assert body["marker"] == {"date": "2099-01-01", "ok": False}
 
 
+# --------------------------------------------------------------------------- #
+# IBKR journal — ibkr_plan_runs + ibkr_instructions rows (2027-01-01)          #
+# --------------------------------------------------------------------------- #
+def test_run_journals_run_and_created_instruction(env):
+    state = base_state(VAGX={"status": "wait", "invested_chf": 0.0})
+    seed(env, state)
+    res = run(ip.run_daily_plan(dry_run=False, send_whatsapp=False))
+
+    runs = env.db.run_rows
+    assert len(runs) == 1, "every run leaves exactly one ibkr_plan_runs row"
+    r = runs[0]
+    assert r.day == "2026-11-12" and r.mode == "live" and r.ok is True
+    assert r.capital == 10_000.0
+    assert r.created == 1 and r.errors == 0
+    assert r.whatsapp is False
+    assert r.instructions == res["instructions"]
+    assert any("BUY instruction" in n for n in r.notes)
+
+    rows = env.db.instruction_rows
+    assert len(rows) == 1, "only MCP create attempts get an instruction row"
+    row = rows[0]
+    assert row.source == "cloud-plan" and row.status == "created"
+    assert row.conid == "514454916" and row.side == "BUY"
+    assert row.quantity == 8.57 and row.limit_price == 100.0
+    assert row.instruction_id == "INS1"
+    assert row.result == {"id": "INS1"}
+
+
+def test_dry_run_journals_dry_row_and_no_instruction_rows(env):
+    state = base_state(VAGX={"status": "wait", "invested_chf": 0.0})
+    seed(env, state)
+    run(ip.run_daily_plan(dry_run=True, send_whatsapp=False))
+
+    assert len(env.db.run_rows) == 1
+    r = env.db.run_rows[0]
+    assert r.mode == "dry" and r.ok is True
+    assert r.created == 0 and r.instructions[0]["status"] == "dry_run"
+    assert env.db.instruction_rows == [], "dry never touches MCP -> no row"
+
+
+def test_failed_run_is_journaled_as_failed(env, monkeypatch):
+    def no_yahoo(*_a, **_k):
+        raise AssertionError("no Yahoo fetch without state")
+
+    monkeypatch.setattr(ip, "_get_json", no_yahoo)
+    res = run(ip.run_daily_plan(dry_run=False, send_whatsapp=True))
+
+    assert res["state_after"] is None
+    assert len(env.db.run_rows) == 1
+    r = env.db.run_rows[0]
+    assert r.ok is False and r.mode == "live" and r.capital == 0.0
+    assert any("plan state missing" in n for n in r.notes)
+
+
+def test_create_failure_is_journaled_as_error(env):
+    state = base_state(VAGX={"status": "wait", "invested_chf": 0.0})
+    seed(env, state)
+    env.mcp.fail_create = True
+    res = run(ip.run_daily_plan(dry_run=False, send_whatsapp=False))
+
+    assert res["instructions"][0]["status"] == "error"
+    r = env.db.run_rows[-1]
+    assert r.errors == 1 and r.created == 0
+    rows = env.db.instruction_rows
+    assert len(rows) == 1 and rows[0].status == "error"
+    assert "create boom" in rows[0].detail
+
+
+def test_journal_failure_never_fails_the_run(env, monkeypatch):
+    """record() is the fail-soft boundary — even a raising one never blocks."""
+    state = base_state(VAGX={"status": "wait", "invested_chf": 0.0})
+    seed(env, state)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("journal down")
+
+    monkeypatch.setattr(ip.ibkr_journal, "record", boom)
+    res = run(ip.run_daily_plan(dry_run=False, send_whatsapp=False))
+
+    assert res["instructions"][0]["status"] == "created"
+    assert len(env.mcp.creates) == 1
+    assert env.db.snapshots[ip.STATE_DATASET].payload["VAGX"]["status"] == "ordered"
+
+
 def test_maybe_start_plan_loop_records_and_defaults_off(monkeypatch):
     # (a) flag ON -> task created + loop_started timestamped
     async def _spawn_on():

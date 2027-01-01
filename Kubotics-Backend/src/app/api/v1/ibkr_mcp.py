@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.session import get_db
-from app.services import ibkr_mcp
+from app.services import ibkr_journal, ibkr_mcp
 
 router = APIRouter(prefix="/ibkr", tags=["ibkr-mcp"])
 logger = logging.getLogger(__name__)
@@ -316,8 +316,28 @@ async def _read_pending_keys(tok: str, sid: str | None) -> set[tuple[str, str]]:
     return ibkr_mcp.pending_instruction_keys(raw if isinstance(raw, dict) else {})
 
 
+async def _journal_proxy_write(
+    db, name: str, args: dict, *, status: str, detail: str = "", res=None
+) -> None:
+    """Fail-soft journal row for a proxied instruction write (create/delete).
+
+    Read-only proxy calls leave NO row (the journal tracks the money path
+    only), and ``ibkr_journal.record`` never raises — an admin call must not
+    fail because the journal table is unreachable.
+    """
+    if name not in ibkr_mcp.INSTRUCTION_WRITE_TOOLS:
+        return
+    await ibkr_journal.record(db, None, [ibkr_journal.instruction_row(
+        source="api:/ibkr/mcp/call", args=args, status=status,
+        instruction_id=ibkr_mcp.instruction_id_of(res),
+        detail=detail, result=res if isinstance(res, dict) else {})])
+
+
 @router.post("/instructions", dependencies=[Depends(_require_admin_token)])
-async def create_instructions(body: InstructionBatch) -> dict:
+async def create_instructions(
+    body: InstructionBatch,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
     """Stage REVIEW_AND_APPROVE order instructions (admin, Phase C §10).
 
     Batch <= 20 (422 beyond), dedupe against the pending review queue by
@@ -339,6 +359,7 @@ async def create_instructions(body: InstructionBatch) -> dict:
         pending = await _read_pending_keys(tok, sid)
 
     results: list[dict] = []
+    raws: list[dict | None] = [None] * len(body.instructions)
     created = skipped = errors = 0
     for index, entry in enumerate(body.instructions):
         key = ibkr_mcp.entry_instruction_key(entry.conid, entry.symbol, entry.side)
@@ -371,8 +392,25 @@ async def create_instructions(body: InstructionBatch) -> dict:
         if iid is not None:
             entry_out["instruction_id"] = iid
         results.append(entry_out)
+        raws[index] = res if isinstance(res, dict) else {}
         pending.add(key)
         created += 1
+    # Journal (fail-soft, never changes this response): one row per entry
+    # outcome — the ``binance_executor_orders`` parity for IBKR
+    # (Vincent 2027-01-01), built only AFTER each MCP call returned.
+    journal_rows = []
+    for index, (entry, outcome) in enumerate(zip(body.instructions, results)):
+        journal_rows.append(
+            ibkr_journal.instruction_row(
+                source=body.source or "api:/ibkr/instructions",
+                args=_create_instruction_args(entry),
+                status=str(outcome.get("status") or "error"),
+                instruction_id=outcome.get("instruction_id"),
+                detail=str(outcome.get("detail") or ""),
+                result=raws[index],
+            )
+        )
+    await ibkr_journal.record(db, None, journal_rows)
     logger.info(
         "[ibkr-mcp] instructions batch source=%s created=%d skipped=%d errors=%d",
         body.source or "-", created, skipped, errors,
@@ -398,7 +436,10 @@ async def list_instructions() -> dict:
 
 
 @router.delete("/instructions/{instruction_id}", dependencies=[Depends(_require_admin_token)])
-async def delete_instruction(instruction_id: str) -> dict:
+async def delete_instruction(
+    instruction_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
     """Delete a staged instruction via delete_order_instruction
     (REVIEW_AND_APPROVE, admin). 404-shaped detail when MCP reports not
     found, 502 when the MCP call layer fails, 503 when the feed is off.
@@ -420,8 +461,16 @@ async def delete_instruction(instruction_id: str) -> dict:
             sid,
         )
     except SystemExit as exc:
+        await _journal_proxy_write(
+            db, "delete_order_instruction", {"id": instruction_id},
+            status="error", detail=str(exc),
+        )
         raise HTTPException(status_code=502, detail=str(exc)) from None
     except Exception as exc:  # noqa: BLE001
+        await _journal_proxy_write(
+            db, "delete_order_instruction", {"id": instruction_id},
+            status="error", detail=f"{type(exc).__name__}: {exc}"[:200],
+        )
         if ibkr_mcp.looks_not_found(str(exc)):
             raise HTTPException(
                 status_code=404, detail=f"instruction not found: {instruction_id}"
@@ -430,14 +479,25 @@ async def delete_instruction(instruction_id: str) -> dict:
             status_code=502, detail=f"MCP delete failed: {type(exc).__name__}: {exc}"[:200]
         ) from None
     if ibkr_mcp.result_not_found(res):
+        await _journal_proxy_write(
+            db, "delete_order_instruction", {"id": instruction_id},
+            status="error", detail="instruction not found", res=res,
+        )
         raise HTTPException(
             status_code=404, detail=f"instruction not found: {instruction_id}"
         )
+    await _journal_proxy_write(
+        db, "delete_order_instruction", {"id": instruction_id},
+        status="deleted", res=res,
+    )
     return {"ok": True, "instruction_id": instruction_id}
 
 
 @router.post("/mcp/call", dependencies=[Depends(_require_admin_token)])
-async def mcp_call(body: McpCallBody) -> dict:
+async def mcp_call(
+    body: McpCallBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
     """Generic MCP proxy for the dev-PC callers (admin, Phase C §10).
 
     Allowlist ONLY — assert_allowed_tool resolution runs BEFORE any network
@@ -475,11 +535,24 @@ async def mcp_call(body: McpCallBody) -> dict:
     try:
         res = await ibkr_mcp.call_tool(name, args, tok, sid)
     except ValueError as exc:
+        await _journal_proxy_write(db, name, args, status="error", detail=str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except SystemExit as exc:
+        await _journal_proxy_write(db, name, args, status="error", detail=str(exc))
         raise HTTPException(status_code=502, detail=str(exc)) from None
     except Exception as exc:  # noqa: BLE001
+        await _journal_proxy_write(
+            db, name, args, status="error",
+            detail=f"{type(exc).__name__}: {exc}"[:200],
+        )
         raise HTTPException(
             status_code=502, detail=f"MCP call failed: {type(exc).__name__}: {exc}"[:200]
         ) from None
+    # Journal (fail-soft): a proxied instruction write lands in the same
+    # append-only table as the batch endpoint (create/deleted/error).
+    await _journal_proxy_write(
+        db, name, args,
+        status="created" if name == ibkr_journal.CREATE_TOOL else "deleted",
+        res=res,
+    )
     return {"name": name, "result": res}

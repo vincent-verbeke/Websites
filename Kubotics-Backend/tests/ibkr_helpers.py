@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Select
 
-from app.models.ibkr import IbkrMcpAuthState, IbkrMcpToken
+from app.models.ibkr import IbkrInstruction, IbkrMcpAuthState, IbkrMcpToken, IbkrPlanRun
 from app.models.tasks import DeviceSnapshotCache
 
 
@@ -49,7 +49,11 @@ class FakeDb:
         self.snapshot: DeviceSnapshotCache | None = None  # legacy single-row view
         self.snapshots: dict[str, DeviceSnapshotCache] = {}  # keyed by dataset
         self.commits = 0
+        self.fail_commits = False  # simulate a DB blip (fail-soft seams)
         self._pending = []
+        # ibkr_journal rows (app.services.ibkr_journal.record) captured here
+        self.instruction_rows: list[IbkrInstruction] = []
+        self.run_rows: list[IbkrPlanRun] = []
 
     # -- unit of work ---------------------------------------------------------
     def add(self, obj):
@@ -64,11 +68,20 @@ class FakeDb:
             elif isinstance(obj, DeviceSnapshotCache):
                 self.snapshot = obj
                 self.snapshots[obj.dataset] = obj
+            elif isinstance(obj, IbkrInstruction):
+                self.instruction_rows.append(obj)
+            elif isinstance(obj, IbkrPlanRun):
+                self.run_rows.append(obj)
         self._pending.clear()
 
     async def commit(self):
+        if self.fail_commits:
+            raise RuntimeError("db down")
         self._flush()
         self.commits += 1
+
+    async def rollback(self):
+        self._pending.clear()
 
     async def delete(self, obj):
         if isinstance(obj, IbkrMcpAuthState):

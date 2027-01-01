@@ -654,3 +654,46 @@ null, "updated_at": null, "source": null}` (fail-soft, never 404).
 
 §6 hard rules hold unchanged: default off, admin-gated, instruction tools
 only, no token values logged or returned, no network in tests.
+
+## 11. Journal tables — `ibkr_instructions` / `ibkr_plan_runs` (2027-01-01)
+
+Vincent: *"Probably good to create the same for IBKR in the db."* The Binance
+executor already persists its money path (`binance_executor_state` /
+`binance_executor_orders`, docs/BINANCE_EXECUTOR.md); IBKR gets the same
+shape, in the same `crm` schema. Both tables are created by the lifespan
+`create_all` (no migration needed — the repo has no alembic yet).
+
+| Table | One row per | Written by |
+|---|---|---|
+| `ibkr_instructions` | a `create_order_instruction` / `delete_order_instruction` attempt: `ts, source, conid, symbol, side, quantity, limit_price, currency, exchange, status (created\|deleted\|skipped_duplicate\|error), instruction_id, detail, result` (raw MCP result) | `POST /api/v1/ibkr/instructions` (batch), `POST /api/v1/ibkr/mcp/call` (write tools only), `DELETE /api/v1/ibkr/instructions/{id}`, and the cloud daily plan (`source=cloud-plan`) |
+| `ibkr_plan_runs` | a cloud plan run, dry AND live: `day, mode (dry\|live), ok, capital, created/skipped/errors, whatsapp, notes, instructions` (per-entry outcomes) | `ibkr_plan._journal_run` (every `_run`, including the state-missing failure) |
+
+Rules of the road (implemented in `app/services/ibkr_journal.py`):
+
+* **Fail-soft.** `record()` never raises; a DB blip drops one journal row and
+  logs `[ibkr-journal] write failed (...)` — it never fails, retries or
+  duplicates the staging/plan operation it observes. Plan runs are guarded
+  twice (the `record()` call *and* the session open). Proven by
+  `test_journal_failure_never_fails_the_batch` / `_the_run`.
+* **Observe, never predict.** Rows are built AFTER the MCP outcome is known.
+  Read-only proxy calls, feed-off `503`s and pre-network rejections (`400`)
+  leave **no** row; per-entry failures are journaled as `status=error`.
+* **Plan state is untouched** — it stays in the `device_snapshot_cache` row
+  `ibkr_plan_state` (already Postgres; the dev/cloud interop import writes
+  that exact row).
+* No token material in any column: only the args the admin caller sent and
+  the MCP tool result the caller already receives.
+
+Example reads (admin/analysis):
+
+```sql
+select ts, source, status, side, quantity, limit_price, instruction_id
+from crm.ibkr_instructions order by ts desc limit 20;
+
+select day, mode, ok, created, skipped, errors, whatsapp
+from crm.ibkr_plan_runs order by id desc limit 10;
+```
+
+Tests: `tests/test_ibkr_mcp_api.py` (journal section) and
+`tests/test_ibkr_plan.py` (journal section); `tests/ibkr_helpers.py::FakeDb`
+captures rows in `instruction_rows` / `run_rows`.
